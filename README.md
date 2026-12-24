@@ -79,7 +79,7 @@ Under **List of tasks**, write one task per line. Indent a line to add detail to
 - **Repo:** choose **Several, let the foreman plan it** when the work touches more than one.
 - **Do these in order:** in a list, each task starts after you accept the one before, and builds on it.
 
-Press **Run**, or **Add to backlog** to start later.
+Press **Run task**, or **Add to backlog** to start later. If you close the window without adding, what you wrote is still there when you open it again.
 
 A task that goes through triage, planning, coding and review takes about four agent runs. Choose **Plan, then code** for simple work, and set a daily limit in **Settings** under **Limits**.
 
@@ -136,7 +136,7 @@ If your repos work together, open **System map**. Press **Scan repos** and an ag
 
 ![A webshop with services, a database, a Kafka topic, a worker and a payment provider. The link that publishes to the topic is selected](docs/images/system-map.png)
 
-- **Parts:** drag them in from the left. There are apps, gateways, services, workers, functions, scheduled jobs, queues, topics, event buses, event streams, databases, caches, file storage, search indexes, outside services, boundaries and notes.
+- **Parts:** drag them in from the left. There are people, apps, gateways, services, workers, functions, scheduled jobs, queues, topics, event buses, event streams, databases, caches, file storage, search indexes, outside services, boundaries and notes.
 - **Links:** drag from a dot on one part to a dot on another. The app guesses the kind, for example "publishes to" for a topic. On the right you set the direction (one way, both ways or none), whether the sender waits for an answer, the protocol, what passes over the link, and what happens when it fails.
 - **Lines:** a solid line waits for an answer. A dashed line is asynchronous.
 - **Boundaries:** drag parts into one to show a team, a network or a cluster.
@@ -164,7 +164,7 @@ Scan again whenever you like. The app lists where the map and the code differ, a
 
 ### 8. Find the cause of a problem
 
-Open **Debug** and press **Start debugging**. Say what goes wrong and add a screenshot or a log. Then choose where to look:
+Open **Debug** and press **Start debugging**, or press **Debug** on a repo or a system map. Say what goes wrong and add a screenshot or a log. Then choose where to look:
 
 - **One repo**, or
 - **a system you have drawn.** The agent gets a copy of every repo you tick and the map, and starts where the problem shows up.
@@ -177,7 +177,7 @@ The agent works in a throwaway copy, so it can run things and add logging withou
 
 ![A culprit: the line of code, the reason and the trail through the map](docs/images/culprit.png)
 
-Change the suggested fix if you like, then press **Approve and start the fix**. It becomes a normal task that already knows the cause, with one task for each repo that has to change. If you do not agree, open **Not convinced?** and say what does not fit.
+Change the suggested fix if you like, then press **Approve and start the fix**. It becomes a normal task that already knows the cause, or one task for each repo that has to change. As with any task, you approve its plan before code is written. If you do not agree, open **Not convinced?** and say what does not fit.
 
 ![Approving two fixes, one for each repo](docs/images/approve-fix.png)
 
