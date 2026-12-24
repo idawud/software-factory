@@ -1,0 +1,5 @@
+# Keep the line endings each system needs, whatever the git settings on a computer are.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.woff2 binary
+dist/** linguist-generated=true

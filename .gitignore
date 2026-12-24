@@ -1,0 +1,7 @@
+node_modules/
+_to_delete/
+*.zip
+*.db
+*.log
+.env
+.env.*

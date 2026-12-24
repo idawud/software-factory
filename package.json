@@ -1,0 +1,34 @@
+{
+  "name": "software-factory",
+  "version": "0.2.0",
+  "private": true,
+  "description": "A local software factory: hand tasks to Claude Code, Codex, OpenCode, local models or any command-line agent, and review what comes back.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning dist/server.mjs",
+    "doctor": "node --disable-warning=ExperimentalWarning dist/doctor.mjs",
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "node scripts/build-server.mjs",
+    "build:web": "vite build web",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "@fontsource-variable/schibsted-grotesk": "^5.2.0",
+    "@types/cross-spawn": "^6.0.6",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.0.0",
+    "@xyflow/react": "^13.1.0",
+    "cross-spawn": "^7.0.6",
+    "esbuild": "^0.28.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.9.0",
+    "vite": "^8.0.0"
+  }
+}
