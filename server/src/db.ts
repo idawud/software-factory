@@ -78,8 +78,8 @@ CREATE TABLE IF NOT EXISTS feedback (
 
 // ── upgrades from earlier versions ────────────────────────────────────
 const version = () => Number((db.prepare('PRAGMA user_version').get() as any).user_version);
+if (version() < 3 && (db.prepare('SELECT COUNT(*) AS n FROM agents').get() as any).n) db.prepare('VACUUM INTO ?').run(join(BACKUPS, `before-upgrade-${Date.now()}.db`));
 if (version() < 2) {
-  if ((db.prepare('SELECT COUNT(*) AS n FROM agents').get() as any).n) db.prepare('VACUUM INTO ?').run(join(BACKUPS, `before-upgrade-${Date.now()}.db`));
   db.exec(`
   BEGIN;
   ALTER TABLE repos ADD COLUMN copy_files TEXT NOT NULL DEFAULT '[]';
@@ -143,6 +143,21 @@ if (version() < 2) {
   CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, repo_ids TEXT, for_agent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
   CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
   PRAGMA user_version = 2;
+  COMMIT;`);
+}
+if (version() < 3) {
+  db.exec(`
+  BEGIN;
+  ALTER TABLE repos ADD COLUMN run_cmd TEXT NOT NULL DEFAULT '';
+  ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'build';
+  ALTER TABLE tasks ADD COLUMN debug TEXT;
+  ALTER TABLE tasks ADD COLUMN spec_ok INTEGER NOT NULL DEFAULT 0;
+
+  -- Files you attach. The contents are in the "files" folder; one file can belong to several tasks.
+  CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, stored TEXT NOT NULL, size INTEGER NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE task_files (
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, PRIMARY KEY (task_id, file_id));
+  PRAGMA user_version = 3;
   COMMIT;`);
 }
 

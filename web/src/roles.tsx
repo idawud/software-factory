@@ -17,7 +17,7 @@ export function Roles() {
       </div>
       <section className="group">
         <h2>Behind the line</h2>
-        <div className="crew plain">{['mapper', 'coach', 'scorer'].map((id) => <RoleCard key={id} r={by(id)} onEdit={setEdit} />)}</div>
+        <div className="crew plain">{['debugger', 'mapper', 'coach', 'scorer'].map((id) => <RoleCard key={id} r={by(id)} onEdit={setEdit} />)}</div>
       </section>
       {edit && <EditRole role={edit} onClose={() => setEdit(null)} />}
     </Page>

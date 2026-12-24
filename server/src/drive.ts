@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { adapters } from './adapters/index.ts';
 import { killBox, wrap, type Box } from './container.ts';
 import { LOGS, TMP } from './paths.ts';
-import { childEnv, killTree, onLines, start, startShell } from './proc.ts';
+import { childEnv, endLeftovers, killTree, onLines, start, startShell } from './proc.ts';
 import { redact } from './redact.ts';
 import * as store from './store.ts';
 import type { Agent, AgentEvent, RunStatus } from './types.ts';
@@ -21,6 +21,8 @@ export interface DriveInput {
   readOnly?: boolean; unattended?: boolean; secrets?: Record<string, string>;
   /** The working copy to mount, when this runs in a container. */
   containerDir?: string | null;
+  /** Pictures to show the agent, relative to its folder. */
+  images?: string[];
 }
 export interface Usage { tokensIn: number; tokensOut: number; costUsd: number | null; sessionCostUsd: number | null }
 export interface DriveResult { ok: boolean; why: string; code: number | null; sessionId: string | null; model: string | null; finalText: string; usage: Usage }
@@ -36,7 +38,7 @@ export async function drive(l: Handle, o: DriveInput, spentBefore = 0): Promise<
   const contained = !!o.containerDir;
   let agent = o.agent;
   if (contained && agent.kind !== 'custom') agent = { ...agent, config: { ...agent.config, command: adapter.defaultCommand } }; // a path on this computer means nothing in there
-  const plan = adapter.launch({ agent, model: o.model, prompt: o.prompt, resume: o.resume, cwd: o.cwd, runDir, bridge: o.unattended ? null : { url: baseUrl, token: l.token }, readOnly: !!o.readOnly, contained });
+  const plan = adapter.launch({ agent, model: o.model, prompt: o.prompt, resume: o.resume, cwd: o.cwd, runDir, bridge: o.unattended ? null : { url: baseUrl, token: l.token }, readOnly: !!o.readOnly, contained, images: o.images ?? [] });
   let run = { cmd: plan.cmd, args: plan.args, env: { ...o.secrets, ...plan.env } };
   if (contained) {
     const box: Box = { name: `factory-${Math.abs(l.runId)}-${Date.now().toString(36)}`, dir: o.containerDir!, cwd: o.cwd, runDir };
@@ -76,7 +78,9 @@ export async function drive(l: Handle, o: DriveInput, spentBefore = 0): Promise<
     if (plan.stdin != null) child.stdin!.write(plan.stdin);
     child.stdin!.end();
     child.on('close', (c) => resolve(c));
-  }).finally(() => { l.child = null; l.box = null; });
+    // A server that the agent forgot to stop can keep the output open. The agent itself is done, so do not wait for that.
+    child.on('exit', () => setTimeout(() => { endLeftovers(child); child.stdout?.destroy(); child.stderr?.destroy(); }, 5000).unref());
+  }).finally(() => { l.child = null; l.box = null; endLeftovers(child); });
 
   if (usage.costUsd === null && usage.sessionCostUsd !== null) usage.costUsd = Math.max(0, usage.sessionCostUsd - spentBefore);
   const r = result as Extract<AgentEvent, { type: 'result' }> | null;

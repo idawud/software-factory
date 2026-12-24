@@ -8,4 +8,5 @@ export const DIST = dirname(fileURLToPath(import.meta.url));
 export const WORK = join(HOME, 'work');
 export const LOGS = join(HOME, 'logs');
 export const TMP = join(HOME, 'runs');
-for (const d of [HOME, WORK, LOGS, TMP]) mkdirSync(d, { recursive: true, mode: 0o700 });
+export const FILES = join(HOME, 'files');
+for (const d of [HOME, WORK, LOGS, TMP, FILES]) mkdirSync(d, { recursive: true, mode: 0o700 });

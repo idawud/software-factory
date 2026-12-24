@@ -6,6 +6,7 @@ import { capture } from './proc.ts';
 import { tick } from './runner.ts';
 import * as store from './store.ts';
 import { UserError } from './store.ts';
+import { parseList } from './tasklist.ts';
 import type { Flow } from './types.ts';
 import { githubRepo } from './workspace.ts';
 
@@ -113,18 +114,6 @@ async function github(a: Automation): Promise<string> {
     store.audit(a.name, 'Imported issues', ids.map((t) => '#' + t).join(', '));
   }
   return ids.length ? `Added ${ids.length} ${ids.length === 1 ? 'task' : 'tasks'}` : 'Nothing new';
-}
-
-/** One task per line. Indented lines belong to the task above them. */
-export function parseList(text: string): { title: string; body: string }[] {
-  const out: { title: string; body: string }[] = [];
-  for (const raw of text.replace(/\r/g, '').split('\n')) {
-    if (!raw.trim()) continue;
-    const line = raw.trim().replace(/^(?:[-*•]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '');
-    if (/^\s{2,}|^\t/.test(raw) && out.length) out.at(-1)!.body += (out.at(-1)!.body ? '\n' : '') + raw.trim();
-    else if (line) out.push({ title: line, body: '' });
-  }
-  return out;
 }
 
 let busy = false;

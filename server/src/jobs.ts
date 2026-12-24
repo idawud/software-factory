@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { changed, send } from './bus.ts';
 import { all, get, run as sql } from './db.ts';
 import { drive, dropRunDir, halt, shell, withoutSecrets, type Handle } from './drive.ts';
+import { placeFiles } from './files.ts';
 import { extractJson, list, str } from './json.ts';
 import { compare, fromScan, map, mapsFor, saveMap, skill, skillFolder } from './maps.ts';
 import { prompt, roleHeader } from './prompts.ts';
@@ -104,7 +105,7 @@ export function scan(mapId: number, repoIds: number[]) {
     try {
       const data = await askJson(j, {
         role: 'mapper', cwd: space.dir,
-        prompt: [roleHeader('mapper'), `# Repos\nThis folder holds a copy of each repo:\n${rs.map((r) => `- ${r.name}, in ./${r.name.replace(/[^\w.-]+/g, '-')}`).join('\n')}`, `# Rules\n${FORMAT.mapper}`].join('\n\n'),
+        prompt: [roleHeader('mapper'), `# Repos\nThis folder holds a copy of each repo:\n${space.places.map((p) => `- ${rs.find((r) => r.id === p.repoId)!.name}, in ./${p.folder}`).join('\n')}`, `# Rules\n${FORMAT.mapper}`].join('\n\n'),
       });
       const found = fromScan(data);
       if (!found.nodes.length) throw new Error('The scan found no services. Check that the right repos were chosen, or draw the map by hand.');
@@ -191,7 +192,7 @@ export function learn() {
   const last = rows.at(-1)!.id as number;
   return add('learn', 'Look for lessons', 'learn', 'coach', async (j, say) => {
     say(`Reading ${rows.length} pieces of feedback`);
-    const targets = [...LINE.map((r) => `role:${r}`), ...store.repos().filter((r) => rows.some((f) => f.repo_id === r.id)).map((r) => `repo:${r.id}`)];
+    const targets = [...LINE.map((r) => `role:${r}`), ...(rows.some((f) => JSON.parse(f.data).role === 'debugger') ? ['role:debugger'] : []), ...store.repos().filter((r) => rows.some((f) => f.repo_id === r.id)).map((r) => `repo:${r.id}`)];
     const past = all(`SELECT title, target, status FROM lessons ORDER BY id DESC LIMIT 20`).filter((l) => l.status !== 'proposed');
     const one = (f: any) => {
       const d = JSON.parse(f.data);
@@ -297,6 +298,7 @@ async function replayOne(j: Job, l: Lesson, t: Task, role: LineRole, variant: 'b
     const containerDir = repo.runIn === 'container' ? space.workDir : null;
     if (repo.setupCmd.trim()) { const clean = await ws.snapshot(space); const s = await shell(j, repo.setupCmd, cwd, secretEnv(repo.id, 'commands'), containerDir); if (s.code !== 0) throw new Error('The setup command failed.'); await ws.lendNew(space, clean); }
     for (const m of mapsFor(repo.id)) ws.writeNote(cwd, `skills/${skillFolder(m)}/SKILL.md`, skill(m));
+    placeFiles(t.id, cwd);
     const again: Task = { ...t, ...space, spec: role === 'spec' ? '' : t.spec };
     const out = await ask(j, { role, prompt: prompt(role, again, repo, kind === 'role' ? text : undefined), cwd, agent, model: t.model || agent.config.model?.trim() || null, readOnly: role === 'spec', containerDir, secrets: secretEnv(repo.id, 'agent') });
     let checksOk: number | null = null, attempt = out.finalText;

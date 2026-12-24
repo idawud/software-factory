@@ -6,13 +6,15 @@ export const codex: Adapter = {
   canResume: () => true,
   asksPermission: false, // codex exec works inside its sandbox and never stops to ask
 
-  launch({ agent, model, prompt, resume, cwd, readOnly, contained }) {
+  launch({ agent, model, prompt, resume, cwd, readOnly, contained, images }) {
     const c = agent.config;
     const args = ['exec', '--json', '--skip-git-repo-check', '-C', cwd, '--sandbox', contained ? 'danger-full-access' : readOnly ? 'read-only' : c.sandbox || 'workspace-write'];
     if (c.localProvider) args.push('--oss', '--local-provider', c.localProvider);
     if (model) args.push('--model', model);
     args.push(...(c.extraArgs ?? []));
     if (resume) args.push('resume', resume);
+    // Most local models cannot see, and some servers refuse the whole request then. They still get the file names.
+    if (!c.localProvider) args.push(...images.map((f) => `--image=${f}`));
     args.push('-');
     return { cmd: c.command || 'codex', args, stdin: resume ? prompt : withInstructions(agent, prompt), sessionId: resume, env: { ...c.env } };
   },

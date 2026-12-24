@@ -1,10 +1,13 @@
 // The queue, and the line each task moves along: triage, design, spec, implement, checks, review.
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { adapters } from './adapters/index.ts';
 import { changed, send } from './bus.ts';
 import { run as sql } from './db.ts';
 import { drive, dropRunDir, halt, shell, withoutSecrets, type DriveResult, type Handle } from './drive.ts';
+import * as debug from './debug.ts';
+import { forAgent, mentioned, placeFiles } from './files.ts';
 import { extractJson, list, str } from './json.ts';
 import { stopJobs } from './jobs.ts';
 import { mapsFor, skill, skillFolder } from './maps.ts';
@@ -42,7 +45,7 @@ export function findQuestion(text: string): string {
   return m ? m[1].trim() : '';
 }
 
-type Step = NextRun & { role: LineRole | 'foreman' };
+type Step = NextRun & { role: NonNullable<NextRun['role']> };
 /** Where the task goes after a step: on to the next one, or to you. */
 type Then = Step | { gate: Gate };
 
@@ -50,7 +53,7 @@ type Then = Step | { gate: Gate };
 export function agentFor(t: Task, roleId: Step['role']): { agent: Agent | undefined; model: string | null } {
   const r = store.role(roleId);
   const fallback = store.settings().defaultAgentId;
-  if (roleId === 'implement') {
+  if (roleId === 'implement' || roleId === 'debugger') {
     const agent = store.agent(t.agentId ?? r.agentId ?? fallback);
     return { agent, model: (t.model || (t.agentId ? null : r.model) || agent?.config.model)?.trim() || null };
   }
@@ -62,7 +65,15 @@ function firstStep(t: Task): Step {
   const n = t.next;
   if (n?.role) return n as Step;
   if (n?.kind === 'followup') return { ...n, role: (store.lastRun(t.id)?.role as Step['role']) ?? 'implement' };
-  return { kind: 'start', text: '', role: t.multi ? 'foreman' : t.flow === 'quick' ? 'implement' : 'triage' };
+  return { kind: 'start', text: '', role: t.kind === 'debug' ? 'debugger' : t.multi ? 'foreman' : t.flow === 'quick' ? 'implement' : 'triage' };
+}
+
+/** No code before you have approved a plan. Every way a task can reach the coder passes through here. */
+function planFirst(id: number, step: Step): Then {
+  if (step.role !== 'implement' || store.settings().approveSpec !== 'always') return step;
+  const t = store.task(id)!;
+  if (t.specOk || store.lastOf(id, 'implement')) return step;
+  return t.spec ? { gate: 'spec' } : { kind: 'start', role: 'spec', text: '' };
 }
 
 async function work(task: Task) {
@@ -80,6 +91,9 @@ async function work(task: Task) {
   let gate: Gate = null;
   try {
     while (step) {
+      const first = planFirst(task.id, step);
+      if ('gate' in first) { gate = first.gate; break; }
+      step = first;
       l.activeMs = 0;
       const then: Then | null = await stage(l, task.id, step);
       if (!then) break; // failed, stopped, or a question for you
@@ -93,7 +107,7 @@ async function work(task: Task) {
     store.updateTask(task.id, { status: 'review', gate });
     const t = store.task(task.id)!;
     const run = store.lastRun(t.id);
-    const body = run?.question ? 'Has a question for you' : gate === 'spec' ? 'The plan is ready to approve' : gate === 'design' ? 'Choose a design' : gate === 'split' ? 'The split is ready to approve'
+    const body = run?.question ? 'Has a question for you' : gate === 'spec' ? 'The plan is ready to approve' : gate === 'design' ? 'Choose a design' : gate === 'split' ? 'The split is ready to approve' : gate === 'culprit' ? (t.debug?.report?.found ? 'Found a culprit' : 'Did not find the cause yet')
       : run?.status === 'done' ? 'Ready for your review' : run?.status === 'stopped' ? 'Stopped' : 'Needs your help';
     send('notify', { taskId: t.id, title: t.title, body });
   } finally {
@@ -119,7 +133,8 @@ async function stage(l: Live, taskId: number, step: Step): Promise<Then | null> 
   const phase = (p: string) => { store.updateRun(l.runId, { phase: p }); changed(taskId); };
   const halted = () => { if (l.halt) throw new Halted(); };
   let status: RunStatus = 'failed', error = '', then: Then | null = null;
-  let scratch: { dir: string; done: () => Promise<void> } | null = null;
+  let scratch: Awaited<ReturnType<typeof ws.gather>> | null = null;
+  let logs: string[] = [];
 
   try {
     if (!agent) throw new Error('The agent for this step no longer exists. Choose another one and run it again.');
@@ -133,9 +148,14 @@ async function stage(l: Live, taskId: number, step: Step): Promise<Then | null> 
       const rs = store.repos();
       scratch = await ws.gather(`plan-${taskId}`, rs);
       cwd = scratch.dir;
-      const places = rs.map((r) => ({ repo: r, folder: r.name.replace(/[^\w.-]+/g, '-') }));
+      const places = scratch.places.map((p) => ({ repo: rs.find((r) => r.id === p.repoId)!, folder: p.folder }));
       for (const m of new Set(rs.flatMap((r) => mapsFor(r.id)).map((m) => m))) ws.writeNote(cwd, `skills/${skillFolder(m)}/SKILL.md`, skill(m));
-      text = foremanPrompt(task, places) + (step.kind === 'followup' ? `\n\n# What I want now\n${prev?.finalText ? `Your last answer was:\n${prev.finalText.slice(0, 6000)}\n\n` : ''}${step.text}` : '');
+      text = foremanPrompt(task, places) + (step.kind === 'followup' ? `\n\n# What I want now\n${prev?.finalText ? `Your last answer was:\n${prev.finalText.slice(0, 6000)}\n\n` : ''}${forAgent(taskId, step.text)}` : '');
+    } else if (step.role === 'debugger') {
+      ({ cwd, containerDir, fresh } = await openDebug(l, task, log, phase, halted));
+      task = store.task(taskId)!;
+      logs = debug.writeNotes(task, cwd);
+      text = '';
     } else {
       fresh = !task.workDir || !existsSync(task.workDir);
       if (fresh) {
@@ -165,21 +185,28 @@ async function stage(l: Live, taskId: number, step: Step): Promise<Then | null> 
       text = '';
     }
 
+    const pictures = placeFiles(taskId, cwd);
+
     // 2. The agent
     phase('Agent working');
     const canContinue = step.kind === 'followup' && !fresh && !scratch && !!prev?.sessionId && prev.agentId === agent.id && adapter.canResume(agent)
       // A command that can only continue its latest session must not pick up the session of another role.
       && (agent.kind !== 'custom' || prevAny?.id === prev.id || !!agent.config.resumeArgs?.some((a) => a.includes('{session}')));
     const resume = canContinue ? prev!.sessionId : null;
-    if (step.role !== 'foreman') text = resume ? followUp(step.role, step.text) : step.kind === 'followup' && prev ? handover(step.role, task, repo, prev, step.text) : prompt(step.role, task, repo);
+    const images = pictures.filter((p) => !resume || mentioned(step.text).includes(p.id)).slice(0, 10).map((p) => p.path);
+    const again = () => (step.role === 'debugger' ? debug.debugHandover(task, logs, prev, step.text) : handover(step.role as LineRole, task, repo, prev!, step.text));
+    if (resume) text = followUp(step.role, step.text, taskId);
+    else if (step.role === 'debugger') text = step.kind === 'followup' && prev ? again() : debug.debugPrompt(task, logs);
+    else if (step.role !== 'foreman') text = step.kind === 'followup' && prev ? again() : prompt(step.role, task, repo);
     if (step.kind === 'followup' && prev && prev.agentId !== agent.id) log({ type: 'step', text: `Handed over from ${prev.agent.name} to ${agent.name}` });
-    const before = step.role === 'implement' || scratch ? null : await ws.snapshot(task);
-    const base = { agent, cwd, log, readOnly, secrets: secretEnv(repo.id, 'agent'), containerDir };
+    const before = step.role === 'implement' || step.role === 'debugger' || scratch ? null : await ws.snapshot(task);
+    const secrets = Object.assign({}, ...(step.role === 'debugger' ? debug.reposOf(task) : [repo]).map((r) => secretEnv(r.id, 'agent')));
+    const base = { agent, cwd, log, readOnly, secrets, containerDir, images };
     let out = await drive(l, { ...base, model, prompt: text, resume }, resume ? prev?.sessionCostUsd ?? 0 : 0);
     halted();
     if (!out.ok && resume && /no conversation found|session .*not found|no rollout found|not found.*session/i.test(out.why) && step.role !== 'foreman') {
       log({ type: 'note', level: 'info', text: 'The earlier session is gone, so the agent starts again with a handover note.' });
-      out = await drive(l, { ...base, model, prompt: handover(step.role, task, repo, prev!, step.text), resume: null });
+      out = await drive(l, { ...base, model, prompt: again(), resume: null, images: pictures.slice(0, 10).map((p) => p.path) });
       halted();
     }
     const total = { in: out.usage.tokensIn, out: out.usage.tokensOut, cost: out.usage.costUsd };
@@ -192,20 +219,21 @@ async function stage(l: Live, taskId: number, step: Step): Promise<Then | null> 
 
     // 3. Roles that decide something answer in JSON. One more try if it cannot be read.
     let data: any = null;
-    if (step.role === 'triage' || step.role === 'review' || step.role === 'foreman') {
+    const asks = step.role === 'triage' || step.role === 'review' ? '' : findQuestion(out.finalText);
+    if (step.role === 'triage' || step.role === 'review' || step.role === 'foreman' || step.role === 'debugger') {
       data = extractJson(out.finalText);
-      if (!data && adapter.canResume(agent) && out.sessionId) {
+      if (!data && !(asks && step.role === 'debugger') && adapter.canResume(agent) && out.sessionId) {
         log({ type: 'note', level: 'info', text: 'The answer was not in the expected form, so the agent is asked to repeat it.' });
-        const again = await drive(l, { ...base, model, prompt: followUp(step.role, 'Your last reply did not end with the JSON block, so it could not be read. Send it again.'), resume: out.sessionId }, out.usage.sessionCostUsd ?? 0);
+        const second = await drive(l, { ...base, images: [], model, prompt: followUp(step.role, 'Your last reply did not end with the JSON block, so it could not be read. Send it again.'), resume: out.sessionId }, out.usage.sessionCostUsd ?? 0);
         halted();
-        total.in += again.usage.tokensIn; total.out += again.usage.tokensOut;
-        if (again.usage.costUsd !== null) total.cost = (total.cost ?? 0) + again.usage.costUsd;
-        if (again.ok) { out = { ...again, finalText: out.finalText }; data = extractJson(again.finalText); save(out); }
+        total.in += second.usage.tokensIn; total.out += second.usage.tokensOut;
+        if (second.usage.costUsd !== null) total.cost = (total.cost ?? 0) + second.usage.costUsd;
+        if (second.ok) { out = { ...second, finalText: out.finalText }; data = extractJson(second.finalText); save(out); }
       }
     }
 
     // 4. What it means for the task
-    const question = step.role === 'triage' ? (data && data.clear === false ? str(data.question) : '') : step.role === 'review' || step.role === 'foreman' ? '' : findQuestion(out.finalText);
+    const question = step.role === 'triage' ? (data && data.clear === false ? str(data.question) : '') : step.role === 'review' || step.role === 'foreman' || (step.role === 'debugger' && data) ? '' : asks;
     if (question) store.updateRun(l.runId, { question: redact(question) });
     else if (step.role === 'implement') then = await checked(l, task, repo, step, cwd, containerDir, phase, log, halted);
     else then = await decide(task, repo, step, out.finalText, data, cwd, log);
@@ -260,6 +288,26 @@ async function checked(l: Live, task: Task, repo: Repo, _step: Step, cwd: string
 export const failedChecks = (f: { command: string; output: string }[]) =>
   `These checks failed. Fix the cause, not the check.\n\n${f.map((c) => `$ ${c.command}\n${c.output.slice(-4000)}`).join('\n\n')}`;
 
+/** The throwaway copy of an investigation. It stays until you decide, so a follow-up carries on where the last one stopped. */
+async function openDebug(l: Live, task: Task, log: (e: any) => void, phase: (p: string) => void, halted: () => void) {
+  const fresh = !task.workDir || !existsSync(task.workDir);
+  if (fresh) { await debug.closeSpace(task); task = await debug.openSpace(task, log); halted(); }
+  const rs = debug.reposOf(task);
+  const cwd = task.mode === 'system' ? task.workDir! : await ws.agentCwd(task, rs[0]);
+  const containerDir = rs.some((r) => r.runIn === 'container') ? task.workDir! : null;
+  if (fresh) for (const r of rs) {
+    if (!r.setupCmd.trim()) continue;
+    phase(`Setting up: ${r.name}`);
+    log({ type: 'step', text: `Running setup${rs.length > 1 ? ` in ${r.name}` : ''}: ${r.setupCmd}` });
+    const place = task.debug!.places.find((p) => p.repoId === r.id)?.folder;
+    const s = await shell(l, r.setupCmd, task.mode === 'system' ? join(cwd, place ?? '') : cwd, secretEnv(r.id, 'commands'), containerDir);
+    halted();
+    // A broken setup can be the problem itself, so the investigation goes on.
+    if (s.code !== 0) log({ type: 'note', level: 'warn', text: `Setup failed${rs.length > 1 ? ` in ${r.name}` : ''}, so the agent may not be able to run the code.\n${s.out.slice(-1500)}` });
+  }
+  return { cwd, containerDir, fresh };
+}
+
 async function decide(task: Task, repo: Repo, step: Step, text: string, data: any, cwd: string, log: (e: any) => void): Promise<Then> {
   const go = (role: Step['role']): Step => ({ kind: 'start', role, text: '' });
   switch (step.role) {
@@ -301,7 +349,7 @@ async function decide(task: Task, repo: Repo, step: Step, text: string, data: an
     case 'spec': {
       const spec = text.trim();
       if (!spec) throw new Error('The spec role sent back an empty plan.');
-      store.updateTask(task.id, { spec });
+      store.updateTask(task.id, { spec, specOk: false });
       const { approveSpec } = store.settings();
       return approveSpec === 'always' || (approveSpec === 'large' && task.triage?.size !== 'small' && task.triage?.size !== 'medium') ? { gate: 'spec' } : go('implement');
     }
@@ -320,6 +368,12 @@ async function decide(task: Task, repo: Repo, step: Step, text: string, data: an
         return { kind: 'followup', role: 'implement', text: findingsText(must) };
       }
       return { gate: 'final' };
+    }
+    case 'debugger': {
+      const report = await debug.readReport(task, data, text);
+      store.updateTask(task.id, { debug: { ...store.task(task.id)!.debug!, report } });
+      if (report.culprit?.missing) log({ type: 'note', level: 'warn', text: `The agent names ${report.culprit.file}, but there is no such file in the repo.` });
+      return { gate: 'culprit' };
     }
     default: return { gate: 'final' };
   }

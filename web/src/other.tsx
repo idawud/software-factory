@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ago, api, count, money, plural, span, useAct, useApp, useLoad, useNow, type JobRow } from './api.ts';
-import { Page, ROLE_NAME } from './ui.tsx';
+import { linkTo, Page, ROLE_NAME } from './ui.tsx';
 
 export function Runs() {
   const { state } = useApp();
@@ -18,7 +18,7 @@ export function Runs() {
         <div className="scroll"><table>
           <thead><tr><th>Task</th><th>Role</th><th>Repo</th><th>Agent</th><th>Result</th><th className="r">Time</th><th className="r">Tokens</th><th className="r">Cost</th><th className="r">Started</th></tr></thead>
           <tbody>{rows.map((r) => (
-            <tr key={r.id}><td><a href={`#/task/${r.taskId}`}>#{r.taskId} {r.title}</a></td><td>{ROLE_NAME[r.role as keyof typeof ROLE_NAME]}</td><td>{state.repos.find((x) => x.id === r.repoId)?.name}</td><td>{r.agentName}</td><td><span className={`status ${word[r.status][1]}`}>{r.status === 'running' && r.phase ? r.phase.split(':')[0] : word[r.status][0]}</span></td><td className="r">{span((r.endedAt ?? now) - r.startedAt)}</td><td className="r">{count(r.tokensIn + r.tokensOut)}</td><td className="r">{money(r.costUsd)}</td><td className="r">{ago(r.startedAt)}</td></tr>
+            <tr key={r.id}><td><a href={linkTo({ id: r.taskId, kind: r.role === 'debugger' ? 'debug' : 'build' })}>#{r.taskId} {r.title}</a></td><td>{ROLE_NAME[r.role as keyof typeof ROLE_NAME]}</td><td>{state.repos.find((x) => x.id === r.repoId)?.name}</td><td>{r.agentName}</td><td><span className={`status ${word[r.status][1]}`}>{r.status === 'running' && r.phase ? r.phase.split(':')[0] : word[r.status][0]}</span></td><td className="r">{span((r.endedAt ?? now) - r.startedAt)}</td><td className="r">{count(r.tokensIn + r.tokensOut)}</td><td className="r">{money(r.costUsd)}</td><td className="r">{ago(r.startedAt)}</td></tr>
           ))}</tbody>
         </table></div>
       )}

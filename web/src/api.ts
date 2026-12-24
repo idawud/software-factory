@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import type { Agent, AgentConfig, Finding, Flow, Repo, Role, RoleId, Run, Settings, SplitItem, Task } from '../../server/src/types.ts';
+import type { Agent, AgentConfig, Clue, Debug, FileInfo, Finding, Flow, Repo, Report, Role, RoleId, Run, Settings, SplitItem, Task } from '../../server/src/types.ts';
 
-export type { Agent, AgentConfig, Finding, Flow, Repo, Role, RoleId, Settings, SplitItem };
+export type { Agent, AgentConfig, Clue, Debug, FileInfo, Finding, Flow, Repo, Report, Role, RoleId, Settings, SplitItem };
 export interface TaskRow extends Task {
   deps: number[]; children: number[]; blockedBy: number[]; cost: number | null;
   run?: { id: number; n: number; role: RoleId; status: Run['status']; phase: string; agentId: string; agentName: string; question: string; error: string; startedAt: number; endedAt: number | null; checksRun: number; checksFailed: number };
@@ -10,16 +10,18 @@ export interface Approval { id: number; runId: number; taskId: number; tool: str
 export interface Preset { key: string; name: string; kind: Agent['kind']; about: string; config: AgentConfig }
 export interface State {
   settings: Settings; agents: Agent[]; repos: Repo[]; presets: Preset[]; roles: Role[]; tasks: TaskRow[]; approvals: Approval[];
+  apps: AppRow[];
   maps: { id: number; name: string; parts: number; drift: boolean }[]; suggestions: number; busyJobs: JobRow[];
   today: { cost: number; runs: number; tokens: number }; cap: string; home: string; platform: string;
 }
+export interface AppRow { repoId: number; command: string; running: boolean; startedAt: number; endedAt: number | null; code: number | null; stopped: boolean; url: string }
 export interface JobRow { id: number; kind: string; title: string; status: string; ref: string; detail: string; error: string; costUsd: number | null; tokens: number; agent: string; startedAt: number; endedAt: number | null }
 export interface Ev { id: number; ts: number; type: string; text?: string; level?: string; name?: string; summary?: string; detail?: string; ok?: boolean; toolId?: string; approvalId?: number; sub?: boolean }
 export interface Check { id: number; command: string; exitCode: number | null; output: string; ms: number }
 export interface RunDetail extends Run { events: Ev[]; checks: Check[] }
 export interface Feedback { id: number; taskId: number | null; taskTitle: string | null; repo: string | null; runId: number | null; agentId: string | null; kind: string; text: string; tags: string[]; data: any; createdAt: number }
 export interface Detail {
-  task: TaskRow; runs: RunDetail[]; approvals: Approval[]; feedback: Feedback[]; line: { role: RoleId; agent: string }[]; lastChecks: Check[];
+  task: TaskRow; files: FileInfo[]; twins: number[]; runs: RunDetail[]; approvals: Approval[]; feedback: Feedback[]; line: { role: RoleId; agent: string }[]; lastChecks: Check[];
   scores: { id: number; name: string; score: number; reason: string; threshold: number }[]; usedBy: string[];
 }
 
@@ -45,7 +47,7 @@ export function useStream(fn: Handler) {
     if (!source) {
       source = new EventSource('/api/stream');
       const emit: Handler = (t, d) => handlers.forEach((x) => x(t, d));
-      for (const t of ['changed', 'event', 'notify', 'test', 'build']) source.addEventListener(t, (e) => emit(t, JSON.parse((e as MessageEvent).data)));
+      for (const t of ['changed', 'event', 'notify', 'test', 'build', 'output']) source.addEventListener(t, (e) => emit(t, JSON.parse((e as MessageEvent).data)));
       source.onopen = () => emit('online', {});
       source.onerror = () => emit('offline', {});
     }

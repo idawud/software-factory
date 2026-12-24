@@ -1,3 +1,4 @@
+import { LINKS, NODES } from './graph.ts';
 import type { RoleId } from './types.ts';
 
 /** What each role is for, and the instructions it starts with. You can change the instructions; the reply format is fixed below. */
@@ -35,8 +36,14 @@ Add or update tests for the behaviour you change, and run them.`,
 Mark something "must" only if it is wrong, unsafe or missing from what was asked. Do not report matters of taste. An empty list is a good answer when the change is fine.`,
   },
   {
+    id: 'debugger', name: 'Debugger', about: 'Looks for the cause of a problem in one repo or across a system, and names the culprit.',
+    instructions: `See the problem happen first if you can: run the code, a test or a request. If you cannot, trace it by reading, starting where it shows and following the data back to where it goes wrong, through other services if needed.
+Name a culprit only when you can point at the line and explain how it causes exactly this problem. Then try to prove yourself wrong: read the callers, look at recent commits, check whether something else explains it better.
+The place where an error shows up is often not the place that causes it. Suggest the smallest fix at the cause, with a test that would have caught it.`,
+  },
+  {
     id: 'mapper', name: 'Mapper', about: 'Reads your repos and drafts the system map.',
-    instructions: `Look at compose files, deployment files, API descriptions, environment variables, client code and event names. Include only links you can point to in the code.`,
+    instructions: `Look at compose files, deployment files, API descriptions, environment variables, client code, and the names of queues, topics and events. Include only links you can point to in the code.`,
   },
   {
     id: 'coach', name: 'Coach', about: 'Studies your feedback and suggests better instructions.',
@@ -61,7 +68,8 @@ export const FORMAT: Partial<Record<RoleId, string>> = {
   design: `Make two or three options. Write each as one self-contained HTML file, with inline CSS and no scripts or outside links, to:\n.factory/design/option-1.html\n.factory/design/option-2.html\nGive each file a short <title> that names the idea. Do not change any other file.`,
   spec: `Do not change any files. Reply with the plan itself, in Markdown, and nothing else. If you cannot plan it without a decision from me, end with one line that starts with "QUESTION:" instead.`,
   review: `Do not change any files.\n${fence(`{"verdict": "approve | changes", "summary": "one or two sentences", "findings": [{"severity": "must | should | nit", "file": "path", "line": 1, "text": "what is wrong and what to do about it"}]}`)}`,
-  mapper: `Do not change any files.\n${fence(`{"nodes": [{"name": "orders-api", "kind": "service | ui | database | queue | external", "repo": "repo name or empty", "path": "subfolder or empty", "about": "one sentence", "run": "command that starts it locally, or empty"}], "links": [{"from": "node name", "to": "node name", "kind": "calls | sends | reads | receives", "what": "POST /orders", "where": "file that defines the contract, or empty"}]}`)}\nA link goes from the part that starts it: the caller, the sender, the reader. Use "receives" from a consumer to the queue it listens to.`,
+  debugger: `${fence(`{"found": true, "sure": "high | medium | low", "title": "the cause in a few words", "cause": "what is wrong, and how that leads to the problem", "culprit": {"repo": "repo name", "file": "path inside that repo", "line": 12, "part": "name of the part on the map, or empty"}, "evidence": [{"repo": "repo name", "file": "path", "line": 12, "text": "what this shows"}], "trail": ["names of parts, from where the problem shows to the culprit"], "reproduced": "how you made it happen and what you saw, or empty", "ruled_out": ["what you checked that is not the cause"], "fixes": [{"repo": "repo name", "title": "short title", "details": "what to change and how to test it", "after": []}], "next": ""}`)}\nUse line numbers from the original files, not from copies you added logging to. Usually there is one fix. Give one for each repo that must change, and list in "after" the positions, counting from 0, of the fixes that must come first. If you cannot name the cause, set "found" to false, leave out "culprit" and "fixes", and say in "next" what to check or what you need from me.`,
+  mapper: `Do not change any files.\n${fence(`{"nodes": [{"name": "orders-api", "kind": "service", "repo": "repo name or empty", "path": "subfolder or empty", "about": "one sentence", "tech": "such as Kafka or PostgreSQL, or empty", "run": "command that starts it locally, or empty"}], "links": [{"from": "node name", "to": "node name", "kind": "calls", "what": "POST /orders", "protocol": "such as REST, gRPC or AMQP, or empty", "async": false, "both": false, "notes": "order, retries and dead letters if the code says so, or empty", "where": "file that defines the contract, or empty"}]}`)}\nKinds of part: ${Object.entries(NODES).filter(([k]) => k !== 'boundary' && k !== 'note').map(([k, v]) => `"${k}" (${v.word})`).join(', ')}.\nKinds of link: ${Object.entries(LINKS).filter(([k]) => k !== 'receives').map(([k, v]) => `"${k}" (${v.verb})`).join(', ')}.\nA link goes the way the request or the message goes: from the caller to what it calls, from the sender to the queue, and from the queue to its consumer with "delivers". Set "async" to true when the sender does not wait for an answer, and "both" when messages go both ways.`,
   coach: `${fence(`{"proposals": [{"target": "one of the targets listed above", "title": "the change in a few words", "why": "what kept going wrong, in one or two sentences", "evidence": [1, 2], "text": "the complete new instructions for that target"}]}`)}\n"evidence" lists the feedback numbers the change is based on. Make at most three proposals, and none if the feedback does not support one.`,
   scorer: fence(`{"score": 0.0, "reason": "one or two sentences"}`),
 };

@@ -120,7 +120,7 @@ function Scorers({ list }: { list: Scorer[] }) {
   );
 }
 
-const KIND: Record<string, string> = { task: 'Task written', task_edit: 'Task edited', send_back: 'Sent back', answer: 'Question answered', accept: 'Accepted', discard: 'Discarded', my_edits: 'Your own edits', spec_edit: 'Plan edited', design: 'Design chosen', split: 'Split approved', allow: 'Permission given', deny: 'Permission denied', instructions: 'Instructions changed', low_score: 'Low score' };
+const KIND: Record<string, string> = { task: 'Task written', task_edit: 'Task edited', send_back: 'Sent back', answer: 'Question answered', accept: 'Accepted', discard: 'Discarded', my_edits: 'Your own edits', spec_edit: 'Plan edited', design: 'Design chosen', culprit: 'Culprit approved', split: 'Split approved', allow: 'Permission given', deny: 'Permission denied', instructions: 'Instructions changed', low_score: 'Low score' };
 
 function Entry({ r }: { r: Feedback }) {
   return (

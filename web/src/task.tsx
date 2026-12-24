@@ -1,26 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ago, api, count, money, plural, span, useAct, useApp, useNow, useStream, type Approval, type Check, type Detail, type Ev, type Finding, type RunDetail } from './api.ts';
+import { ago, api, count, money, plural, span, useAct, useApp, useNow, useStream, type Approval, type Check, type Detail, type Ev, type FileInfo, type Finding, type RunDetail } from './api.ts';
+import { Editor, Files } from './editor.tsx';
 import { DesignGate, SpecGate, SplitGate } from './gates.tsx';
 import { ApprovalCard } from './inbox.tsx';
-import { AgentSelect, Dialog, Field, FLOW, FlowSelect, Icon, Md, Page, ROLE_NAME, Status, Tabs, Tags } from './ui.tsx';
+import { AgentSelect, Dialog, Field, FlowSelect, Icon, linkTo, Md, Page, ROLE_NAME, Status, Tabs, Tags, useFlows } from './ui.tsx';
 
-export function TaskPage({ id }: { id: number }) {
-  const { state } = useApp();
-  const { act, busy } = useAct();
+/** A task with its runs, kept current while agents work on it. */
+export function useDetail(id: number): { d: Detail | null; gone: string } {
   const [d, setD] = useState<Detail | null>(null);
   const [gone, setGone] = useState('');
-  const [tab, setTab] = useState<'activity' | 'changes' | 'plan'>('activity');
-  const [editing, setEditing] = useState(false);
   const load = useCallback(() => api<Detail>('GET', `/tasks/${id}`).then(setD, (e) => setGone(e.message)), [id]);
-  useEffect(() => { setD(null); setGone(''); setTab('activity'); void load(); }, [load]);
+  useEffect(() => { setD(null); setGone(''); void load(); }, [load]);
   useStream((type, x) => {
     if (type === 'online' || (type === 'changed' && (!x.taskId || x.taskId === id))) void load();
     if (type === 'event' && x.taskId === id)
       setD((p) => p && { ...p, runs: p.runs.map((r) => (r.id === x.runId && !r.events.some((e) => e.id === x.event.id) ? { ...r, events: [...r.events, x.event] } : r)) });
   });
+  return { d, gone };
+}
+
+export function TaskPage({ id }: { id: number }) {
+  const { state } = useApp();
+  const { act, busy } = useAct();
+  const { d, gone } = useDetail(id);
+  const flows = useFlows();
+  const [tab, setTab] = useState<'activity' | 'changes' | 'plan'>('activity');
+  const [editing, setEditing] = useState(false);
+  const other = d?.task.kind === 'debug';
+  useEffect(() => { if (other) location.replace(`#/debug/${id}`); }, [other, id]);
 
   if (gone) return <Page title="Task"><p>{gone}</p><p><a href="#/tasks">Back to tasks</a></p></Page>;
-  if (!d) return <Page title={`Task ${id}`}><p className="muted">Loading…</p></Page>;
+  if (!d || other) return <Page title={`Task ${id}`}><p className="muted">Loading…</p></Page>;
   const { task: t, runs } = d;
   const repo = state.repos.find((r) => r.id === t.repoId);
   const last = runs.at(-1);
@@ -50,6 +60,7 @@ export function TaskPage({ id }: { id: number }) {
           {t.children.length > 0 && <Parts d={d} />}
           {t.source?.url && <p className="muted">From <a href={t.source.url} target="_blank" rel="noreferrer">{t.source.ref}</a>. The agents are told that this text may come from someone you do not know.</p>}
           {t.body && <div className="brief"><Md text={t.body} /></div>}
+          <Files files={d.files} />
           <Tabs value={tab} onChange={setTab} tabs={[['activity', 'Activity'], ['changes', 'Changes'], ...(t.spec || chosen ? [['plan', t.spec ? 'Plan' : 'Design'] as ['plan', string]] : [])]} />
           {tab === 'plan' ? <div className="plan">{t.spec && <Md text={t.spec} />}{chosen && <><h2>{chosen.name}</h2><iframe className="mock" title={chosen.name} sandbox="" srcDoc={chosen.html} /></>}</div> : tab === 'changes' ? <Changes id={id} stamp={`${t.status}-${last?.status}-${last?.phase}`} /> : runs.length ? [...runs].reverse().map((r, i) => <RunLog key={r.id} r={r} approvals={d.approvals} open={i === 0} />) : <p className="muted pad">{t.status === 'queued' ? 'This task starts when there is room.' : 'This task has not run yet.'}</p>}
         </div>
@@ -60,8 +71,8 @@ export function TaskPage({ id }: { id: number }) {
             <dd>{over || locked ? (runs.findLast((r) => r.role === 'implement') ?? last)?.agent.name ?? 'None' : <AgentSelect value={t.agentId} onChange={(v) => act(() => api('PATCH', `/tasks/${id}`, { agentId: v }))} />}</dd>
             {(t.model || runs.findLast((r) => r.role === 'implement')?.model) && <><dt>Model</dt><dd>{t.model ?? runs.findLast((r) => r.role === 'implement')?.model}</dd></>}
             <dt>Repo</dt><dd>{repo?.name}{d.usedBy.length > 0 && <div className="hint">Used by {d.usedBy.join(', ')}</div>}</dd>
-            {!t.children.length && <><dt>How to work</dt><dd>{locked || over ? FLOW[t.flow] : <FlowSelect value={t.flow} onChange={(f) => act(() => api('PATCH', `/tasks/${id}`, { flow: f }))} />}</dd></>}
-            {t.parentId && <><dt>Part of</dt><dd><a href={`#/task/${t.parentId}`}>#{t.parentId}</a></dd></>}
+            {!t.children.length && <><dt>How to work</dt><dd>{locked || over ? flows[t.flow] : <FlowSelect value={t.flow} onChange={(f) => act(() => api('PATCH', `/tasks/${id}`, { flow: f }))} />}</dd></>}
+            {t.parentId && (() => { const p = state.tasks.find((x) => x.id === t.parentId); return p && <><dt>{p.kind === 'debug' ? 'Fixes' : 'Part of'}</dt><dd><a href={linkTo(p)}>#{p.id} {p.kind === 'debug' ? p.title : ''}</a></dd></>; })()}
             {t.triage && <><dt>Triage</dt><dd>{{ small: 'Small', medium: 'Medium', large: 'Large' }[t.triage.size]}{t.triage.duplicate_of && <div>May repeat <a href={`#/task/${t.triage.duplicate_of}`}>#{t.triage.duplicate_of}</a></div>}{t.triage.reason && <div className="hint">{t.triage.reason}</div>}</dd></>}
             {t.branch && <><dt>Branch</dt><dd className="break">{t.branch}</dd></>}
             {t.deps.length > 0 && <><dt>Starts after</dt><dd>{t.deps.map((x) => <a key={x} href={`#/task/${x}`}>#{x} </a>)}</dd></>}
@@ -83,6 +94,8 @@ function Decision({ d, last }: { d: Detail; last: RunDetail }) {
   const { act, busy } = useAct();
   const { task: t } = d;
   const [text, setText] = useState('');
+  const [files, setFiles] = useState<FileInfo[]>([]);
+  const [attaching, setAttaching] = useState(false);
   const [tags, setTags] = useState<string[]>([]);
   const [agentId, setAgent] = useState<string | null>(t.agentId);
   useEffect(() => setAgent(t.agentId), [t.agentId]);
@@ -94,7 +107,7 @@ function Decision({ d, last }: { d: Detail; last: RunDetail }) {
   const open = (finalGate && t.review?.findings) || [];
   const unfinished = last.status !== 'done';
   const q = last.question;
-  const send = (extra?: string) => act(() => api('POST', `/tasks/${t.id}/send-back`, { text: extra ?? text, tags, agentId }), 'Sent back to the agent');
+  const send = (extra?: string) => act(() => api('POST', `/tasks/${t.id}/send-back`, { text: extra ?? text, files: files.map((f) => f.id), tags, agentId }), 'Sent back to the agent');
   const coder = [...d.runs].reverse().find((r) => r.role === (finalGate ? 'implement' : last.role));
   const switched = !!coder && (agentId ?? state.settings.defaultAgentId) !== coder.agentId && (coder.role === 'implement' || !state.roles.find((r) => r.id === coder.role)?.agentId);
   return (
@@ -104,9 +117,7 @@ function Decision({ d, last }: { d: Detail; last: RunDetail }) {
       {(q || summary) && <Md text={q || summary!} />}
       {checks.length > 0 && <ul className="checks">{checks.map((c) => <CheckRow key={c.id} c={c} />)}</ul>}
       {finalGate && t.review && <ReviewBox summary={t.review.summary} findings={open} />}
-      <Field label={q ? 'Your answer' : unfinished ? 'Add anything the agent should know (optional)' : 'What should change'}>
-        <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
-      </Field>
+      <Editor label={q ? 'Your answer' : unfinished ? 'Add anything the agent should know (optional)' : 'What should change'} rows={3} value={text} onChange={setText} files={files} onFiles={setFiles} onBusy={setAttaching} />
       {!q && !unfinished && text.trim() && <Tags value={tags} onChange={setTags} />}
       <div className="decision-foot">
         <label className="inline next">Next run by <AgentSelect value={agentId} onChange={setAgent} /></label>
@@ -114,7 +125,7 @@ function Decision({ d, last }: { d: Detail; last: RunDetail }) {
         <span className="spring" />
         {open.length > 0 && !failed.length && <button disabled={busy} onClick={() => send(`${text.trim() ? text.trim() + '\n\n' : ''}Fix these review comments too:\n${open.map((f) => `- ${f.file ? `${f.file}${f.line ? `:${f.line}` : ''}: ` : ''}${f.text}`).join('\n')}`)}>Send review comments back</button>}
         {failed.length > 0 && !q && !unfinished && <button className="primary" disabled={busy} onClick={() => send(`${text.trim() ? text.trim() + '\n\n' : ''}These checks failed. Fix the cause, not the check.\n\n${failed.map((c) => `$ ${c.command}\n${c.output.slice(-4000)}`).join('\n\n')}`)}>Send failed checks back</button>}
-        <button className={q || unfinished ? 'primary' : ''} disabled={busy || (!unfinished && !text.trim())} onClick={() => send()}>{q ? 'Send answer' : unfinished ? (last.status === 'failed' ? 'Try again' : 'Continue') : 'Send back'}</button>
+        <button className={q || unfinished ? 'primary' : ''} disabled={busy || attaching || (!unfinished && !text.trim())} onClick={() => send()}>{q ? 'Send answer' : unfinished ? (last.status === 'failed' ? 'Try again' : 'Continue') : 'Send back'}</button>
         {!q && !unfinished && usable && <button className={failed.length ? '' : 'primary'} disabled={busy} onClick={() => act(() => api('POST', `/tasks/${t.id}/accept`, { text }), 'Accepted')}>{failed.length ? 'Accept anyway' : 'Accept'}</button>}
       </div>
       {switched && <p className="hint">A different agent gets a handover note and the files as they are now.</p>}
@@ -154,12 +165,13 @@ function ReviewBox({ summary, findings }: { summary: string; findings: Finding[]
 
 /** Where this task is on the line, and which agent does each step. */
 function Stages({ d }: { d: Detail }) {
+  const plan = useApp().state.settings.approveSpec === 'always';
   const { task: t, runs } = d;
   const ran = new Set(runs.map((r) => r.role));
   const last = runs.at(-1);
   const now = t.status === 'working' || (t.status === 'review' && last && last.status !== 'done') || last?.question ? last?.role : null;
   const you = t.gate === 'spec' || t.gate === 'design' || t.gate === 'split' ? t.gate : null;
-  const show = d.line.filter((s) => ran.has(s.role) || (t.flow === 'full' ? s.role !== 'design' : t.flow === 'auto' ? (t.triage ? (s.role === 'spec' ? t.triage.needs_spec : s.role === 'design' ? t.triage.needs_design : s.role === 'review' ? t.triage.size !== 'small' : true) : ['triage', 'implement', 'review'].includes(s.role)) : s.role === 'implement'));
+  const show = d.line.filter((s) => ran.has(s.role) || (plan && s.role === 'spec' && !ran.has('implement')) || (t.flow === 'full' ? s.role !== 'design' : t.flow === 'auto' ? (t.triage ? (s.role === 'spec' ? t.triage.needs_spec : s.role === 'design' ? t.triage.needs_design : s.role === 'review' ? t.triage.size !== 'small' : true) : ['triage', 'implement', 'review'].includes(s.role)) : s.role === 'implement'));
   // After a split, each part has its own line, so this one ends with the foreman.
   const line = you === 'split' ? show.filter((s) => ran.has(s.role)) : show;
   const boss = runs.find((r) => r.role === 'foreman');
@@ -177,12 +189,12 @@ function Stages({ d }: { d: Detail }) {
   );
 }
 
-function Parts({ d }: { d: Detail }) {
+export function Parts({ d, title = 'Parts' }: { d: Detail; title?: string }) {
   const { state } = useApp();
   const kids = state.tasks.filter((x) => d.task.children.includes(x.id));
   return (
     <section className="group">
-      <h2>Parts</h2>
+      <h2>{title}</h2>
       {d.task.split?.reason && <p className="muted">{d.task.split.reason}</p>}
       <ul className="rows">{kids.map((k) => <li key={k.id}><a className="row row-short" href={`#/task/${k.id}`}><span className="num">#{k.id}</span><span className="row-title">{k.title}</span><span className="row-meta">{state.repos.find((r) => r.id === k.repoId)?.name}</span><Status t={k} /><span className="row-time">{ago(k.updatedAt)}</span></a></li>)}</ul>
     </section>
@@ -218,7 +230,7 @@ function CheckRow({ c }: { c: Check }) {
   return <li><details open={!ok}><summary><span className={`status ${ok ? 'good' : 'bad'}`}>{ok ? 'Passed' : 'Failed'}</span> <code>{c.command}</code> <span className="muted">{span(c.ms)}</span></summary><pre>{c.output.trim().slice(-8000) || 'No output'}</pre></details></li>;
 }
 
-function RunLog({ r, approvals, open }: { r: RunDetail; approvals: Approval[]; open: boolean }) {
+export function RunLog({ r, approvals, open }: { r: RunDetail; approvals: Approval[]; open: boolean }) {
   const now = useNow(r.status === 'running');
   const [show, setShow] = useState(open);
   const items = useMemo(() => pair(r.events), [r.events]);
@@ -254,7 +266,7 @@ function pair(events: Ev[]): Item[] {
 }
 
 function LogItem({ e, approval }: { e: Item; approval?: Approval }) {
-  if (e.type === 'text') return <li className={`says${e.sub ? ' sub' : ''}`}><Md text={e.text!} /></li>;
+  if (e.type === 'text') return <li className={`says${e.sub ? ' sub' : ''}`}><Md fold text={e.text!} /></li>;
   if (e.type === 'thinking') return <li className="think"><details><summary>Thinking</summary><Md text={e.text!} /></details></li>;
   if (e.type === 'step') return <li className="step">{e.text}</li>;
   if (e.type === 'note') return <li className={`note ${e.level}`}>{e.text}</li>;
@@ -292,13 +304,15 @@ function EditTask({ d, onClose }: { d: Detail; onClose: () => void }) {
   const { state } = useApp();
   const { act, busy } = useAct();
   const { task: t } = d;
+  const [files, setFiles] = useState<FileInfo[]>(d.files);
+  const [attaching, setAttaching] = useState(false);
   const [f, set] = useState({ title: t.title, body: t.body, agentId: t.agentId, model: t.model ?? '', priority: t.priority, deps: t.deps });
-  const others = state.tasks.filter((x) => x.id !== t.id && (x.status !== 'discarded' || t.deps.includes(x.id)) && (x.status !== 'accepted' || t.deps.includes(x.id)));
+  const others = state.tasks.filter((x) => x.id !== t.id && x.kind === 'build' && (x.status !== 'discarded' || t.deps.includes(x.id)) && (x.status !== 'accepted' || t.deps.includes(x.id)));
   return (
     <Dialog title={`Edit task ${t.id}`} onClose={onClose} wide>
-      <form onSubmit={async (e) => { e.preventDefault(); if (await act(() => api('PATCH', `/tasks/${t.id}`, { ...f, model: f.model || null }), 'Saved')) onClose(); }}>
+      <form onSubmit={async (e) => { e.preventDefault(); if (await act(() => api('PATCH', `/tasks/${t.id}`, { ...f, files: files.map((x) => x.id), model: f.model || null }), 'Saved')) onClose(); }}>
         <Field label="Title"><input value={f.title} onChange={(e) => set({ ...f, title: e.target.value })} /></Field>
-        <Field label="Details"><textarea rows={6} value={f.body} onChange={(e) => set({ ...f, body: e.target.value })} /></Field>
+        <Editor label="Details" rows={9} value={f.body} onChange={(body) => set((x) => ({ ...x, body }))} files={files} onFiles={setFiles} onBusy={setAttaching} />
         <div className="fields">
           <Field label="Agent"><AgentSelect value={f.agentId} onChange={(v) => set({ ...f, agentId: v, model: '' })} /></Field>
           <Field label="Model"><input value={f.model} onChange={(e) => set({ ...f, model: e.target.value })} placeholder="The agent's own default" /></Field>
@@ -309,7 +323,7 @@ function EditTask({ d, onClose }: { d: Detail; onClose: () => void }) {
             <div className="picklist">{others.map((x) => <label key={x.id} className="check"><input type="checkbox" checked={f.deps.includes(x.id)} onChange={(e) => set({ ...f, deps: e.target.checked ? [...f.deps, x.id] : f.deps.filter((y) => y !== x.id) })} /> #{x.id} {x.title}</label>)}</div>
           </fieldset>
         )}
-        <div className="dialog-foot"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy}>Save changes</button></div>
+        <div className="dialog-foot"><button type="button" onClick={onClose}>Cancel</button><button className="primary" disabled={busy || attaching}>Save changes</button></div>
       </form>
     </Dialog>
   );

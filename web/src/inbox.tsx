@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ago, api, useAct, useApp, type Approval, type TaskRow } from './api.ts';
-import { Field, Md, Page, Status } from './ui.tsx';
+import { Field, linkTo, Md, Page, Status } from './ui.tsx';
 
 export const needsYou = (tasks: TaskRow[]) => tasks.filter((t) => t.status === 'review');
 
@@ -13,13 +13,13 @@ export function Inbox() {
   const none = !state.approvals.length && !tasks.length && !state.suggestions && !drifted.length;
   return (
     <Page title="Inbox">
-      {none && <div className="empty"><h2>Nothing needs you</h2><p>Permission requests, questions, plans and finished work show up here.</p></div>}
+      {none && <div className="empty"><h2>Nothing needs you</h2><p>Permission requests, questions, plans, culprits and finished work show up here.</p></div>}
       {state.approvals.length > 0 && <section className="group"><h2>Agents waiting on you now</h2>{state.approvals.map((a) => <ApprovalCard key={a.id} a={a} showTask />)}</section>}
       {questions.length > 0 && <section className="group"><h2>Questions</h2>{questions.map((t) => <Question key={t.id} t={t} />)}</section>}
       {rest.length > 0 && (
         <section className="group"><h2>To review</h2>
           <ul className="rows">{rest.map((t) => (
-            <li key={t.id}><a className="row row-short" href={`#/task/${t.id}`}><span className="num">#{t.id}</span><span className="row-title">{t.title}</span><span className="row-meta">{t.run?.agentName}</span><Status t={t} /><span className="row-time">{ago(t.updatedAt)}</span></a></li>
+            <li key={t.id}><a className="row row-short" href={linkTo(t)}><span className="num">#{t.id}</span><span className="row-title">{t.title}</span><span className="row-meta">{t.run?.agentName}</span><Status t={t} /><span className="row-time">{ago(t.updatedAt)}</span></a></li>
           ))}</ul>
         </section>
       )}
@@ -40,7 +40,7 @@ function Question({ t }: { t: TaskRow }) {
   const [text, setText] = useState('');
   return (
     <form className="decision" onSubmit={(e) => { e.preventDefault(); void act(() => api('POST', `/tasks/${t.id}/send-back`, { text }), 'Answer sent'); }}>
-      <a className="from" href={`#/task/${t.id}`}>#{t.id} {t.title}</a>
+      <a className="from" href={linkTo(t)}>#{t.id} {t.title}</a>
       <Md text={t.run!.question} />
       <Field label="Your answer"><textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} /></Field>
       <div className="decision-foot"><span className="spring" /><button className="primary" disabled={busy || !text.trim()}>Send answer</button></div>
@@ -51,7 +51,7 @@ function Question({ t }: { t: TaskRow }) {
 export function ApprovalCard({ a, showTask }: { a: Approval; showTask?: boolean }) {
   const { state } = useApp();
   const task = state.tasks.find((t) => t.id === a.taskId);
-  const from = showTask && task && <a className="from" href={`#/task/${task.id}`}>#{task.id} {task.title}</a>;
+  const from = showTask && task && <a className="from" href={linkTo(task)}>#{task.id} {task.title}</a>;
   return a.tool === 'AskUserQuestion' ? <AskCard a={a} from={from} agent={task?.run?.agentName} /> : <PermitCard a={a} from={from} agent={task?.run?.agentName} />;
 }
 

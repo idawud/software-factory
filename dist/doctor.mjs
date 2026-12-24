@@ -621,7 +621,8 @@ var DIST = dirname(fileURLToPath(import.meta.url));
 var WORK = join(HOME, "work");
 var LOGS = join(HOME, "logs");
 var TMP = join(HOME, "runs");
-for (const d of [HOME, WORK, LOGS, TMP]) mkdirSync(d, { recursive: true, mode: 448 });
+var FILES = join(HOME, "files");
+for (const d of [HOME, WORK, LOGS, TMP, FILES]) mkdirSync(d, { recursive: true, mode: 448 });
 
 // server/src/db.ts
 var FILE = join2(HOME, "factory.db");
@@ -694,8 +695,8 @@ CREATE TABLE IF NOT EXISTS feedback (
   data TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL);
 `);
 var version = () => Number(db.prepare("PRAGMA user_version").get().user_version);
+if (version() < 3 && db.prepare("SELECT COUNT(*) AS n FROM agents").get().n) db.prepare("VACUUM INTO ?").run(join2(BACKUPS, `before-upgrade-${Date.now()}.db`));
 if (version() < 2) {
-  if (db.prepare("SELECT COUNT(*) AS n FROM agents").get().n) db.prepare("VACUUM INTO ?").run(join2(BACKUPS, `before-upgrade-${Date.now()}.db`));
   db.exec(`
   BEGIN;
   ALTER TABLE repos ADD COLUMN copy_files TEXT NOT NULL DEFAULT '[]';
@@ -759,6 +760,21 @@ if (version() < 2) {
   CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, repo_ids TEXT, for_agent INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
   CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
   PRAGMA user_version = 2;
+  COMMIT;`);
+}
+if (version() < 3) {
+  db.exec(`
+  BEGIN;
+  ALTER TABLE repos ADD COLUMN run_cmd TEXT NOT NULL DEFAULT '';
+  ALTER TABLE tasks ADD COLUMN kind TEXT NOT NULL DEFAULT 'build';
+  ALTER TABLE tasks ADD COLUMN debug TEXT;
+  ALTER TABLE tasks ADD COLUMN spec_ok INTEGER NOT NULL DEFAULT 0;
+
+  -- Files you attach. The contents are in the "files" folder; one file can belong to several tasks.
+  CREATE TABLE files (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, stored TEXT NOT NULL, size INTEGER NOT NULL, kind TEXT NOT NULL, created_at INTEGER NOT NULL);
+  CREATE TABLE task_files (
+    task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE, PRIMARY KEY (task_id, file_id));
+  PRAGMA user_version = 3;
   COMMIT;`);
 }
 var cache = /* @__PURE__ */ new Map();
@@ -926,13 +942,14 @@ var codex = {
   canResume: () => true,
   asksPermission: false,
   // codex exec works inside its sandbox and never stops to ask
-  launch({ agent: agent2, model, prompt: prompt2, resume, cwd, readOnly, contained }) {
+  launch({ agent: agent2, model, prompt: prompt2, resume, cwd, readOnly, contained, images }) {
     const c = agent2.config;
     const args = ["exec", "--json", "--skip-git-repo-check", "-C", cwd, "--sandbox", contained ? "danger-full-access" : readOnly ? "read-only" : c.sandbox || "workspace-write"];
     if (c.localProvider) args.push("--oss", "--local-provider", c.localProvider);
     if (model) args.push("--model", model);
     args.push(...c.extraArgs ?? []);
     if (resume) args.push("resume", resume);
+    if (!c.localProvider) args.push(...images.map((f) => `--image=${f}`));
     args.push("-");
     return { cmd: c.command || "codex", args, stdin: resume ? prompt2 : withInstructions(agent2, prompt2), sessionId: resume, env: { ...c.env } };
   },
@@ -1018,13 +1035,14 @@ var opencode = {
   defaultCommand: "opencode",
   canResume: () => true,
   asksPermission: false,
-  launch({ agent: agent2, model, prompt: prompt2, resume, cwd, readOnly, contained }) {
+  launch({ agent: agent2, model, prompt: prompt2, resume, cwd, readOnly, contained, images }) {
     const c = agent2.config;
     const args = ["run", "--format", "json", "--dir", cwd];
     if (resume) args.push("--session", resume);
     if (model) args.push("--model", model);
     if (readOnly && !contained) args.push("--agent", "plan");
     else if (c.autoApprove || contained) args.push("--auto");
+    args.push(...images.map((f) => `--file=${f}`));
     args.push(...c.extraArgs ?? []);
     return { cmd: c.command || "opencode", args, stdin: resume ? prompt2 : withInstructions(agent2, prompt2), sessionId: resume, env: { ...c.env } };
   },
@@ -1145,6 +1163,13 @@ function killTree(child) {
   signal("SIGTERM");
   setTimeout(() => signal("SIGKILL"), 4e3).unref();
 }
+function endLeftovers(child) {
+  if (WIN || !child.pid) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+  }
+}
 function capture(cmd, args, opts = {}) {
   return new Promise((resolve) => {
     let out = "", err = "", done = false;
@@ -1223,6 +1248,43 @@ function redactDeep(v) {
   return v;
 }
 
+// server/src/graph.ts
+var NODES = {
+  person: { name: "Person", word: "person or role", group: "People and apps", tech: [] },
+  ui: { name: "App or website", word: "app or website", group: "People and apps", tech: ["React", "Angular", "Vue", "Next.js", "Blazor"] },
+  mobile: { name: "Mobile app", word: "mobile app", group: "People and apps", tech: ["Flutter", "React Native", "Android", "iOS"] },
+  gateway: { name: "API gateway", word: "gateway or load balancer", group: "Services", tech: ["NGINX", "Kong", "YARP", "Envoy", "AWS API Gateway", "Azure API Management"] },
+  service: { name: "Service", word: "service", group: "Services", tech: ["Node.js", ".NET", "Java", "Go", "Python", "Rust"] },
+  worker: { name: "Worker", word: "background worker", group: "Services", tech: ["Node.js", ".NET", "Java", "Go", "Python"] },
+  function: { name: "Function", word: "serverless function", group: "Services", tech: ["AWS Lambda", "Azure Functions", "Google Cloud Functions", "Cloudflare Workers"] },
+  job: { name: "Scheduled job", word: "job that runs on a schedule", group: "Services", tech: ["cron", "Hangfire", "Quartz", "Airflow"] },
+  queue: { name: "Queue", word: "queue, where each message goes to one consumer", group: "Messages", tech: ["RabbitMQ", "Amazon SQS", "Azure Service Bus", "Redis"] },
+  topic: { name: "Topic", word: "topic, where every subscriber gets each message", group: "Messages", tech: ["Kafka", "Amazon SNS", "Google Pub/Sub", "Azure Service Bus", "NATS"] },
+  bus: { name: "Event bus", word: "event bus", group: "Messages", tech: ["Amazon EventBridge", "Azure Event Grid", "MassTransit", "NServiceBus"] },
+  stream: { name: "Event stream", word: "event stream that keeps its messages", group: "Messages", tech: ["Kafka", "Amazon Kinesis", "Azure Event Hubs", "Redpanda"] },
+  database: { name: "Database", word: "database", group: "Data", tech: ["PostgreSQL", "SQL Server", "MySQL", "MongoDB", "DynamoDB", "SQLite"] },
+  cache: { name: "Cache", word: "cache", group: "Data", tech: ["Redis", "Memcached"] },
+  storage: { name: "File storage", word: "file storage", group: "Data", tech: ["Amazon S3", "Azure Blob Storage", "Google Cloud Storage"] },
+  search: { name: "Search index", word: "search index", group: "Data", tech: ["Elasticsearch", "OpenSearch", "Meilisearch"] },
+  external: { name: "Outside service", word: "outside service", group: "Outside", tech: [] },
+  boundary: { name: "Boundary", word: "boundary", group: "Drawing", tech: [] },
+  note: { name: "Note", word: "note", group: "Drawing", tech: [] }
+};
+var LINKS = {
+  calls: { verb: "calls", async: false, gives: "to", group: "Requests", about: "A request that gets an answer" },
+  triggers: { verb: "starts", async: true, gives: "to", group: "Requests", about: "Sets something going, such as a schedule or a webhook" },
+  uses: { verb: "depends on", async: false, gives: "to", group: "Requests", about: "Needs it in some other way" },
+  sends: { verb: "sends to", async: true, gives: "from", group: "Messages", about: "A message or command" },
+  publishes: { verb: "publishes to", async: true, gives: "from", group: "Messages", about: "An event for whoever wants it" },
+  delivers: { verb: "delivers to", async: true, gives: "from", group: "Messages", about: "Messages on their way to a consumer" },
+  receives: { verb: "receives from", async: true, gives: "to", group: "Messages", about: "The same, drawn from the consumer" },
+  streams: { verb: "streams to", async: true, gives: "from", group: "Messages", about: "A steady flow, such as a WebSocket" },
+  reads: { verb: "reads and writes", async: false, gives: "to", group: "Data", about: "" },
+  gets: { verb: "reads from", async: false, gives: "to", group: "Data", about: "" },
+  writes: { verb: "writes to", async: false, gives: "to", group: "Data", about: "" },
+  copies: { verb: "copies data to", async: true, gives: "from", group: "Data", about: "Replication, or an export" }
+};
+
 // server/src/roles.ts
 var fence = (shape) => `End your reply with one JSON block in exactly this shape, and nothing after it:
 \`\`\`json
@@ -1242,9 +1304,13 @@ Give each file a short <title> that names the idea. Do not change any other file
   spec: `Do not change any files. Reply with the plan itself, in Markdown, and nothing else. If you cannot plan it without a decision from me, end with one line that starts with "QUESTION:" instead.`,
   review: `Do not change any files.
 ${fence(`{"verdict": "approve | changes", "summary": "one or two sentences", "findings": [{"severity": "must | should | nit", "file": "path", "line": 1, "text": "what is wrong and what to do about it"}]}`)}`,
+  debugger: `${fence(`{"found": true, "sure": "high | medium | low", "title": "the cause in a few words", "cause": "what is wrong, and how that leads to the problem", "culprit": {"repo": "repo name", "file": "path inside that repo", "line": 12, "part": "name of the part on the map, or empty"}, "evidence": [{"repo": "repo name", "file": "path", "line": 12, "text": "what this shows"}], "trail": ["names of parts, from where the problem shows to the culprit"], "reproduced": "how you made it happen and what you saw, or empty", "ruled_out": ["what you checked that is not the cause"], "fixes": [{"repo": "repo name", "title": "short title", "details": "what to change and how to test it", "after": []}], "next": ""}`)}
+Use line numbers from the original files, not from copies you added logging to. Usually there is one fix. Give one for each repo that must change, and list in "after" the positions, counting from 0, of the fixes that must come first. If you cannot name the cause, set "found" to false, leave out "culprit" and "fixes", and say in "next" what to check or what you need from me.`,
   mapper: `Do not change any files.
-${fence(`{"nodes": [{"name": "orders-api", "kind": "service | ui | database | queue | external", "repo": "repo name or empty", "path": "subfolder or empty", "about": "one sentence", "run": "command that starts it locally, or empty"}], "links": [{"from": "node name", "to": "node name", "kind": "calls | sends | reads | receives", "what": "POST /orders", "where": "file that defines the contract, or empty"}]}`)}
-A link goes from the part that starts it: the caller, the sender, the reader. Use "receives" from a consumer to the queue it listens to.`,
+${fence(`{"nodes": [{"name": "orders-api", "kind": "service", "repo": "repo name or empty", "path": "subfolder or empty", "about": "one sentence", "tech": "such as Kafka or PostgreSQL, or empty", "run": "command that starts it locally, or empty"}], "links": [{"from": "node name", "to": "node name", "kind": "calls", "what": "POST /orders", "protocol": "such as REST, gRPC or AMQP, or empty", "async": false, "both": false, "notes": "order, retries and dead letters if the code says so, or empty", "where": "file that defines the contract, or empty"}]}`)}
+Kinds of part: ${Object.entries(NODES).filter(([k]) => k !== "boundary" && k !== "note").map(([k, v]) => `"${k}" (${v.word})`).join(", ")}.
+Kinds of link: ${Object.entries(LINKS).filter(([k]) => k !== "receives").map(([k, v]) => `"${k}" (${v.verb})`).join(", ")}.
+A link goes the way the request or the message goes: from the caller to what it calls, from the sender to the queue, and from the queue to its consumer with "delivers". Set "async" to true when the sender does not wait for an answer, and "both" when messages go both ways.`,
   coach: `${fence(`{"proposals": [{"target": "one of the targets listed above", "title": "the change in a few words", "why": "what kept going wrong, in one or two sentences", "evidence": [1, 2], "text": "the complete new instructions for that target"}]}`)}
 "evidence" lists the feedback numbers the change is based on. Make at most three proposals, and none if the feedback does not support one.`,
   scorer: fence(`{"score": 0.0, "reason": "one or two sentences"}`)
@@ -1298,6 +1364,8 @@ var agent = (id) => {
 var j = (s) => s ? JSON.parse(s) : null;
 var toTask = (r) => ({
   id: r.id,
+  kind: r.kind,
+  debug: j(r.debug),
   title: r.title,
   body: r.body,
   repoId: r.repo_id,
@@ -1318,6 +1386,7 @@ var toTask = (r) => ({
   triage: j(r.triage),
   design: j(r.design),
   spec: r.spec,
+  specOk: !!r.spec_ok,
   review: j(r.review),
   split: j(r.split),
   fixes: r.fixes,
@@ -1337,10 +1406,10 @@ function updateRun(id, patch) {
   if (keys.length) run(`UPDATE runs SET ${keys.map((k) => `${RUN_COLS[k]} = ?`).join(", ")} WHERE id = ?`, ...keys.map((k) => patch[k] ?? null), id);
 }
 function addEvent(runId, taskId, e) {
-  const clean = redactDeep(e);
+  const clean2 = redactDeep(e);
   const ts = now();
-  const { id } = run("INSERT INTO events (run_id, ts, data) VALUES (?, ?, ?)", runId, ts, JSON.stringify(clean));
-  send("event", { taskId, runId, event: { id, ts, ...clean } });
+  const { id } = run("INSERT INTO events (run_id, ts, data) VALUES (?, ?, ?)", runId, ts, JSON.stringify(clean2));
+  send("event", { taskId, runId, event: { id, ts, ...clean2 } });
 }
 var toApproval = (r) => ({ id: r.id, runId: r.run_id, taskId: r.task_id, tool: r.tool, input: JSON.parse(r.input), status: r.status, answer: r.answer ? JSON.parse(r.answer) : null, createdAt: r.created_at, resolvedAt: r.resolved_at });
 var A = "SELECT a.*, r.task_id FROM approvals a JOIN runs r ON r.id = a.run_id";
@@ -1428,7 +1497,7 @@ async function drive(l, o, spentBefore = 0) {
   const contained = !!o.containerDir;
   let agent2 = o.agent;
   if (contained && agent2.kind !== "custom") agent2 = { ...agent2, config: { ...agent2.config, command: adapter.defaultCommand } };
-  const plan = adapter.launch({ agent: agent2, model: o.model, prompt: o.prompt, resume: o.resume, cwd: o.cwd, runDir, bridge: o.unattended ? null : { url: baseUrl, token: l.token }, readOnly: !!o.readOnly, contained });
+  const plan = adapter.launch({ agent: agent2, model: o.model, prompt: o.prompt, resume: o.resume, cwd: o.cwd, runDir, bridge: o.unattended ? null : { url: baseUrl, token: l.token }, readOnly: !!o.readOnly, contained, images: o.images ?? [] });
   let run2 = { cmd: plan.cmd, args: plan.args, env: { ...o.secrets, ...plan.env } };
   if (contained) {
     const box = { name: `factory-${Math.abs(l.runId)}-${Date.now().toString(36)}`, dir: o.containerDir, cwd: o.cwd, runDir };
@@ -1475,9 +1544,15 @@ async function drive(l, o, spentBefore = 0) {
     if (plan.stdin != null) child.stdin.write(plan.stdin);
     child.stdin.end();
     child.on("close", (c) => resolve(c));
+    child.on("exit", () => setTimeout(() => {
+      endLeftovers(child);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+    }, 5e3).unref());
   }).finally(() => {
     l.child = null;
     l.box = null;
+    endLeftovers(child);
   });
   if (usage.costUsd === null && usage.sessionCostUsd !== null) usage.costUsd = Math.max(0, usage.sessionCostUsd - spentBefore);
   const r = result;

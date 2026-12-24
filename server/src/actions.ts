@@ -1,6 +1,8 @@
 // What you can decide about a task once an agent has worked on it. Every decision is also kept as feedback.
 import { existsSync } from 'node:fs';
 import { get } from './db.ts';
+import { closeSpace, createFixes, twins } from './debug.ts';
+import { addFiles, copyLinks } from './files.ts';
 import { finishedTask, maybeLearn } from './jobs.ts';
 import { capture } from './proc.ts';
 import * as store from './store.ts';
@@ -50,12 +52,13 @@ export const accept = (id: number, note: string) => exclusive(id, async () => {
   tick();
 });
 
-export const sendBack = (id: number, o: { text: string; tags?: string[]; agentId?: string | null }) => exclusive(id, async () => {
+export const sendBack = (id: number, o: { text: string; tags?: string[]; agentId?: string | null; files?: unknown }) => exclusive(id, async () => {
   const { t } = inReview(id);
   const run = store.lastRun(id);
   if (!o.text.trim() && t.gate) throw new UserError('Say what should change.');
-  const roleId = t.gate === 'final' ? 'implement' : t.gate === 'split' ? 'foreman' : t.gate ?? run?.role ?? 'implement';
+  const roleId = t.gate === 'final' ? 'implement' : t.gate === 'split' ? 'foreman' : t.kind === 'debug' ? 'debugger' : t.gate ?? run?.role ?? 'implement';
   if (roleId === 'implement') await myEdits(t);
+  addFiles(id, o.files);
   if (o.agentId !== undefined && o.agentId !== t.agentId) store.updateTask(id, { agentId: o.agentId, model: null });
   if (o.text.trim()) {
     const about = store.lastOf(id, roleId as LineRole) ?? run;
@@ -75,7 +78,7 @@ export const approveSpec = (id: number, text: string) => exclusive(id, async () 
     const run = store.lastOf(id, 'spec');
     store.feedback({ taskId: id, runId: run?.id, repoId: t.repoId, agentId: run?.agentId, kind: 'spec_edit', text: spec, data: { before: t.spec, role: 'spec' } });
   }
-  store.updateTask(id, { spec, fixes: 0 });
+  store.updateTask(id, { spec, specOk: true, fixes: 0 });
   store.enqueue(id, { kind: 'start', text: '', role: 'implement' });
   tick();
 });
@@ -96,6 +99,7 @@ export const approveSplit = (id: number, items: SplitItem[]) => exclusive(id, as
   if (!items.length) throw new UserError('Keep at least one part.');
   for (const x of items) if (!store.repo(x.repoId) || !x.title?.trim()) throw new UserError('Each part needs a repo and a title.');
   const ids = items.map((x) => store.createTask({ title: x.title, body: x.details, repoId: x.repoId, agentId: t.agentId, model: t.model, priority: t.priority, flow: t.flow, parentId: id, source: t.source }));
+  ids.forEach((x) => copyLinks(id, x));
   items.forEach((x, i) => store.setDeps(ids[i], x.after.filter((n) => n >= 0 && n < items.length && n !== i).map((n) => ids[n])));
   // Whatever waited for the whole now waits for all of its parts, through the parent.
   await ws.cleanUp(t, r, true);
@@ -108,6 +112,7 @@ export const approveSplit = (id: number, items: SplitItem[]) => exclusive(id, as
 
 export const discard = (id: number, o: { text: string; tags?: string[] }) => exclusive(id, async () => {
   const t = store.needTask(id);
+  if (t.kind === 'debug') return closeDebug(t, o);
   if (t.status === 'working') throw new UserError('Stop the task first.');
   if (t.status === 'split') throw new UserError('Discard its parts instead.');
   if (t.status === 'queued') stopTask(id);
@@ -120,6 +125,40 @@ export const discard = (id: number, o: { text: string; tags?: string[] }) => exc
   store.settleParent(t.parentId);
   maybeLearn();
   tick();
+});
+
+async function closeDebug(t: Task, o: { text: string; tags?: string[] }) {
+  if (t.status === 'working') throw new UserError('Stop the investigation first.');
+  if (['accepted', 'discarded'].includes(t.status)) return;
+  if (t.status === 'queued') stopTask(t.id);
+  const run = store.lastOf(t.id, 'debugger');
+  if (run) store.feedback({ taskId: t.id, runId: run.id, repoId: t.repoId, agentId: run.agentId, kind: 'discard', text: o.text, tags: o.tags, data: { role: 'debugger', culprit: t.debug?.report?.title } });
+  await closeSpace(t);
+  store.updateTask(t.id, { status: 'discarded', gate: null, workDir: null });
+  maybeLearn();
+  tick();
+}
+
+/** You agree with the culprit: the fix becomes a task, and the throwaway copy goes. */
+export const approveCulprit = (id: number, o: { items: SplitItem[]; agentId: string | null; flow: Task['flow']; run: boolean }) => exclusive(id, async () => {
+  const { t } = inReview(id, 'culprit');
+  const report = t.debug?.report;
+  if (!report?.found) throw new UserError('There is no culprit to approve yet.');
+  if (!o.items.length) throw new UserError('Keep at least one fix.');
+  const ids = createFixes(t, o);
+  const run = store.lastOf(id, 'debugger');
+  const sendBacks = get(`SELECT COUNT(*) AS n FROM feedback WHERE task_id = ? AND kind = 'send_back'`, id)!.n;
+  store.feedback({ taskId: id, runId: run?.id, repoId: t.repoId, agentId: run?.agentId, kind: 'culprit', text: report.title, data: { role: 'debugger', culprit: report.culprit && { repoId: report.culprit.repoId, file: report.culprit.file, line: report.culprit.line }, sure: report.sure, sendBacks, fixes: ids } });
+  await closeSpace(t);
+  store.updateTask(id, { status: 'accepted', gate: null, workDir: null });
+  // The same problem does not need a second answer. An agent that is still looking is left alone, so you can compare.
+  for (const x of twins(t)) if (['backlog', 'queued', 'review'].includes(x.status)) {
+    await closeSpace(x);
+    store.updateTask(x.id, { status: 'discarded', gate: null, workDir: null });
+  }
+  if (o.run) ids.forEach((x) => store.enqueue(x));
+  tick();
+  return { ids };
 });
 
 export const remove = (id: number) => exclusive(id, async () => {

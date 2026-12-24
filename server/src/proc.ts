@@ -39,6 +39,12 @@ export function killTree(child: ChildProcess) {
   setTimeout(() => signal('SIGKILL'), 4000).unref();
 }
 
+/** Ends what a finished program left running in its own process group. On Windows, children cannot be found once their parent is gone. */
+export function endLeftovers(child: ChildProcess) {
+  if (WIN || !child.pid) return;
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { /* nothing is left */ }
+}
+
 export function capture(cmd: string, args: string[], opts: { cwd?: string; timeoutMs?: number; input?: string } = {}): Promise<{ code: number | null; out: string; err: string; missing: boolean }> {
   return new Promise((resolve) => {
     let out = '', err = '', done = false;

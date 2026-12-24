@@ -14,6 +14,7 @@ const roles = {
   Review: () => ({ text: fence({ verdict: 'approve', summary: 'Does what the plan asks. Two small things are worth a look.', findings: [{ severity: 'should', file: 'discount.ts', line: 12, text: 'A discount above 100% gives a negative total. Cap it.' }, { severity: 'nit', file: 'discount.ts', text: 'The name rate would be clearer than r.' }] }) }),
   Foreman: () => ({ text: fence({ reason: 'Billing reads the currency from the orders API, so the API has to offer it first.', tasks: [{ repo: 'orders-api', title: 'Add currency to the order response', details: 'Add a "currency" field, ISO code, to GET /orders/:id. Default to GBP for old orders.', after: [] }, { repo: 'billing-service', title: 'Show the order currency on invoices', details: 'Read "currency" from GET /orders/:id. Fall back to GBP when it is missing.', after: [0] }] }) }),
   Mapper: () => ({ text: fence({ nodes: [{ name: 'site', kind: 'ui', repo: 'site', about: 'Where customers shop' }, { name: 'orders-api', kind: 'service', repo: 'orders-api', about: 'Takes and stores orders', run: 'npm start' }, { name: 'billing-service', kind: 'service', repo: 'billing-service', about: 'Makes invoices', run: 'npm start' }, { name: 'Orders database', kind: 'database', about: 'Orders and customers' }, { name: 'order-placed', kind: 'queue', about: 'One message for each new order' }, { name: 'Stripe', kind: 'external', about: 'Takes payments' }], links: [{ from: 'site', to: 'orders-api', kind: 'calls', what: 'POST /orders', where: 'orders-api/openapi.yaml' }, { from: 'orders-api', to: 'Orders database', kind: 'reads', what: 'orders table' }, { from: 'orders-api', to: 'order-placed', kind: 'sends', what: 'order id and total' }, { from: 'billing-service', to: 'order-placed', kind: 'receives', what: 'order id and total' }, { from: 'billing-service', to: 'orders-api', kind: 'calls', what: 'GET /orders/:id', where: 'orders-api/openapi.yaml' }, { from: 'billing-service', to: 'Stripe', kind: 'calls', what: 'charges' }] }) }),
+  Debugger: () => ({ text: fence({ found: false, sure: 'low', title: '', cause: '', evidence: [], ruled_out: ['The date format'], next: 'Attach the log of the last failed order.' }) }),
   Coach: (t) => ({ text: fence({ proposals: [{ target: 'role:implement', title: 'Put tests next to the code', why: 'You moved or asked for tests beside the file three times.', evidence: [...t.matchAll(/^\[(\d+)\]/gm)].map((m) => Number(m[1])).slice(-3), text: 'Follow the conventions of the surrounding code. Keep the change as small as the task allows and do not tidy unrelated code.\nAdd or update tests for the behaviour you change, and run them. Put each test file next to the file it tests.' }] }) }),
   Scorer: (t) => ({ text: fence({ score: /attempt/.test(t) ? 0.82 : 0.74, reason: 'Correct, with one missing edge case.' }) }),
 };
@@ -73,11 +74,14 @@ async function anthropic(b, res) {
 // Claude Code tells the model its working directory in the system prompt or in a reminder.
 globalThis.CWD = (b) => (JSON.stringify(b.system ?? '') + JSON.stringify(b.messages)).match(/[Ww]orking directory: ([^\\"\n]+)/)?.[1]?.trim() ?? '/tmp';
 
+/** Codex wraps attached pictures in tags of their own. */
+const plain = (c) => text(c).replace(/<\/?image[^>]*>\s*/g, '').trim();
+
 async function openai(b, res) {
   const items = Array.isArray(b.input) ? b.input : [{ role: 'user', content: b.input }];
   const last = items.at(-1);
   const lastIsTool = /_output$/.test(last.type ?? '');
-  const users = items.filter((i) => i.role === 'user').map((i) => text(i.content)).filter((t) => !t.startsWith('<'));
+  const users = items.filter((i) => i.role === 'user').map((i) => plain(i.content)).filter((t) => !t.startsWith('<'));
   const p = plan(users.at(-1) ?? '', users.join('\n'), lastIsTool);
   if (LOG) appendFileSync(LOG, JSON.stringify({ tools: (b.tools ?? []).map((t) => t.name ?? t.type) }) + '\n');
   res.writeHead(200, { 'content-type': 'text/event-stream' });

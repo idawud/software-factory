@@ -1,6 +1,6 @@
 # Software Factory
 
-A local web app that hands your tasks to command-line coding agents, moves each one along a line of roles, and brings the results back for you to decide. It works with Claude Code, Codex, OpenCode, local models and any other agent you can start from a terminal.
+A local web app that hands your tasks to command-line coding agents, moves each one along a line of roles, and brings the results back for you to decide. It can also look for the cause of a bug, in one repo or across a system you have drawn. It works with Claude Code, Codex, OpenCode, local models and any other agent you can start from a terminal.
 
 Everything runs on your computer. The app listens on `localhost` only.
 
@@ -43,30 +43,51 @@ To add OpenCode, a second model or your own command, press **Add agent**. For a 
 
 Open **Repos** and press **Register repo**. Browse to a folder, or paste its path, and press **Use this folder**. Folders without git work too.
 
-The app suggests a setup command and checks. Correct them if they are wrong, because the checks decide whether work counts as finished. Under **Notes for agents**, write what a new colleague would need to know.
+The app suggests a run command, a setup command and checks. Correct them if they are wrong, because the checks decide whether work counts as finished. Under **Notes for agents**, write what a new colleague would need to know.
+
+- **Run command** starts the app itself, such as `npm run dev`. If the folder offers several ways, press the one you want.
+- **Setup command** runs once in each new working copy.
+- **Checks** run after every change.
 
 If your code needs files that git ignores, such as `.env`, list them in **More settings** under **Files to copy**.
 
-![Settings for a repo: setup command, checks and notes for agents](docs/images/repo.png)
+![Settings for a repo: run command, setup command, checks and notes for agents](docs/images/repo.png)
+
+With the run command saved, press **Start app** on the Repos screen to run the app from its own folder. **Show output** follows what it prints, and debugging agents get the latest output too.
+
+![An app started from the Repos screen, with its output and address](docs/images/run-app.png)
 
 ### 3. Add tasks
 
-Open **Tasks** and press **Add tasks**. Write one task per line. Indent a line to add detail to the task above it.
+Open **Tasks** and press **Add tasks**. Under **One task**, write a title and describe the work in the editor. It is Markdown with buttons for headings, lists, checklists, code and links, and a **Preview**.
 
-- **Agent:** who writes the code. Leave it on the default or switch for these tasks.
-- **How to work:** let triage decide, always use the full line, or go straight to code.
+To add screenshots, logs or other files, paste them, drop them on the editor or press **Attach files**. The agent gets them next to the code, and they never become part of the result.
+
+![Adding a task with a screenshot and a log file](docs/images/add-tasks.png)
+
+Under **List of tasks**, write one task per line. Indent a line to add detail to the task above it.
+
+<details>
+<summary>Adding a list</summary>
+
+![Adding a list of three tasks](docs/images/add-list.png)
+
+</details>
+
+- **Agent:** who writes the code. Leave it on the default or switch for this task.
+- **How to work:** let triage decide, use the full line, or only plan and code.
 - **Repo:** choose **Several, let the foreman plan it** when the work touches more than one.
-- **Do these in order:** each task starts after you accept the one before, and builds on it.
+- **Do these in order:** in a list, each task starts after you accept the one before, and builds on it.
 
-Press **Run**, or **Add to backlog** to start them later.
+Press **Run**, or **Add to backlog** to start later.
 
-![Adding a list of three tasks](docs/images/add-tasks.png)
-
-A task that goes through triage, coding and review takes about three agent runs, and a planned one takes four. Choose **Straight to code** for simple work, and set a daily limit in **Settings** under **Limits**.
+A task that goes through triage, planning, coding and review takes about four agent runs. Choose **Plan, then code** for simple work, and set a daily limit in **Settings** under **Limits**.
 
 ### 4. Approve plans
 
-Larger tasks stop with a plan before any code is written. Press **Approve plan**, change it yourself with **Edit plan**, or say what should change and press **Send back**.
+Every task stops with a plan, and no code is written before you approve it. Press **Approve plan**, change it yourself with **Edit plan**, or say what should change and press **Send back**.
+
+This also holds for scheduled tasks and imported issues. To let small tasks go straight to code, change **Plan approval** in **Settings**.
 
 ![A plan waiting for approval](docs/images/approve-plan.png)
 
@@ -109,13 +130,28 @@ You can also press **Open working copy** and edit the files yourself before you 
 
 ![A finished task with passed checks and two review comments](docs/images/review-result.png)
 
-### 7. Map your services
+### 7. Draw your system
 
-If your repos work together, open **System map**. Press **Scan repos** and an agent drafts the map, or use **Add part** and draw it yourself. To connect two parts, drag from the right side of one to the left side of the other. Click a part or a link to edit it.
+If your repos work together, open **System map**. Press **Scan repos** and an agent drafts the map, or draw it yourself. A new map can start empty or from an example, such as a work queue, publish and subscribe, or services behind a gateway.
 
-![A map of a webshop: a storefront, two services, a database, a queue and a payment provider](docs/images/system-map.png)
+![A webshop with services, a database, a Kafka topic, a worker and a payment provider. The link that publishes to the topic is selected](docs/images/system-map.png)
 
-The map becomes a skill that says who calls whom, which contracts are shared, and in which order to change things. Every task in a linked repo gets it. Press **View skill** to read it, and **Install skill** to use it in Claude Code and Codex outside the factory too.
+- **Parts:** drag them in from the left. There are apps, gateways, services, workers, functions, scheduled jobs, queues, topics, event buses, event streams, databases, caches, file storage, search indexes, outside services, boundaries and notes.
+- **Links:** drag from a dot on one part to a dot on another. The app guesses the kind, for example "publishes to" for a topic. On the right you set the direction (one way, both ways or none), whether the sender waits for an answer, the protocol, what passes over the link, and what happens when it fails.
+- **Lines:** a solid line waits for an answer. A dashed line is asynchronous.
+- **Boundaries:** drag parts into one to show a team, a network or a cluster.
+- **Flows:** press **Add flow** and click the links in the order they happen, such as everything after an order is placed.
+- **Arranging:** undo and redo, copy and duplicate, select several with Shift and line them up, or press **Tidy up**.
+- **Taking it elsewhere:** **Copy as Mermaid** or **Download picture**.
+
+The map becomes a skill that says who calls whom, which messages are asynchronous, which contracts are shared, and in which order to change things. Every task in a linked repo gets it, so link each part to its repo. Press **View skill** to read it, and **Install skill** to use it in Claude Code and Codex outside the factory too.
+
+<details>
+<summary>Examples to start from</summary>
+
+![Choosing an example for a new map](docs/images/new-map.png)
+
+</details>
 
 <details>
 <summary>What the skill looks like</summary>
@@ -126,13 +162,32 @@ The map becomes a skill that says who calls whom, which contracts are shared, an
 
 Scan again whenever you like. The app lists where the map and the code differ, and you choose what to change.
 
-### 8. Give roles their own agents
+### 8. Find the cause of a problem
+
+Open **Debug** and press **Start debugging**. Say what goes wrong and add a screenshot or a log. Then choose where to look:
+
+- **One repo**, or
+- **a system you have drawn.** The agent gets a copy of every repo you tick and the map, and starts where the problem shows up.
+
+Tick more than one agent under **Who looks into it** to get independent opinions. Under **Which code**, you can include changes you have not committed.
+
+![Starting two agents on a problem in the webshop](docs/images/start-debugging.png)
+
+The agent works in a throwaway copy, so it can run things and add logging without touching your code. It comes back with the culprit: the line, the reason, the evidence and, for a system, the way through the map.
+
+![A culprit: the line of code, the reason and the trail through the map](docs/images/culprit.png)
+
+Change the suggested fix if you like, then press **Approve and start the fix**. It becomes a normal task that already knows the cause, with one task for each repo that has to change. If you do not agree, open **Not convinced?** and say what does not fit.
+
+![Approving two fixes, one for each repo](docs/images/approve-fix.png)
+
+### 9. Give roles their own agents
 
 Open **Roles** to see who does what. Click a role to choose its agent and change its instructions. Giving the reviewer a different agent from the coder gets you a second opinion.
 
 ![The roles: a foreman above triage, design, spec, implement and review](docs/images/roles.png)
 
-### 9. Let it learn from you
+### 10. Let it learn from you
 
 The factory records your corrections, answers, decisions and hand edits. After ten new ones, or when you press **Look for lessons** in **Learning**, the coach looks for a pattern and suggests better instructions.
 
@@ -142,7 +197,7 @@ Press **Try on past tasks** to repeat finished tasks with the old and the new wo
 
 This improves instructions, not the model itself. **Scorers** can also grade work after you accept it. They start turned off, because each score is an extra run.
 
-### 10. Automate the routine
+### 11. Automate the routine
 
 In **Automations**, press **Add schedule** to add tasks at set times, or **Import GitHub issues** to turn issues with a label you choose into tasks. The import needs the GitHub command `gh`, signed in. Both only work while the app is open.
 
@@ -154,10 +209,14 @@ In **Automations**, press **Add schedule** to add tasks at set times, or **Impor
 |---|---|
 | Stop everything now | **Tasks**, then **Stop all** |
 | Stop one task | The task, then **Stop** |
+| Start or stop one of my apps | **Repos**, **Start app** or **Stop app** |
+| Find out why something breaks | **Debug**, **Start debugging** |
+| Show an agent what still looks wrong | The task, paste a screenshot under **What should change**, then **Send back** |
 | Let running tasks finish but start no new ones | **Tasks**, then **Pause queue** |
 | Use another agent for one task | The task, then **Agent** on the right |
 | Change how many tasks run at once | **Settings**, **Limits** |
 | Set a spending or token limit for each day | **Settings**, **Limits** |
+| Let small tasks skip the plan | **Settings**, **Plan approval** |
 | Stop being asked about a safe command | **Agents**, **Edit** on Claude Code, **Always allow** |
 | Give checks a password or key | **Settings**, **Secrets** |
 | See what an agent did, step by step | The task, then **Activity** |
@@ -178,13 +237,17 @@ In **Automations**, press **Add schedule** to add tasks at set times, or **Impor
 | Review | Reads the change with fresh eyes | |
 | | | Accept, send back or discard |
 
+Beside the line, the **debugger** looks for the cause of a problem, and you approve the culprit before it becomes a task.
+
 Failed checks and must-fix review comments go back to the coder by themselves, twice at most by default. If the agent changes part-way, the new one gets a handover note and the files as they are.
 
 For each task, choose how to work:
 
-- **Let triage decide:** small tasks skip the plan and the review
-- **Full line:** always a plan and a review
-- **Straight to code:** only the coder and your checks
+- **Let triage decide:** small tasks skip the review
+- **Full line:** always a review
+- **Plan, then code:** no triage and no review
+
+All three stop for your approval of the plan. If you turn that off in **Settings**, small tasks skip the plan and the third way is called **Straight to code**.
 
 Accepted work is committed on its own `factory/…` branch. For a folder without git, the changes are written back to the folder.
 
@@ -192,6 +255,8 @@ Accepted work is committed on its own `factory/…` branch. For a folder without
 
 - Agents run commands with your user account. A separate working copy protects your files from ordinary mistakes, but it is not a security boundary.
 - For a real boundary, set a repo to run in a Docker container under its **More settings**. The agent then sees only the working copy, but it can still reach the internet. Foreman, mapper, coach and scorer always run on this computer and may only read.
+- A debugging agent may run your code, in its own copy. Tell it in the details if something must not be touched, such as a shared database.
+- Files you attach go to the agent as they are. Look through a log for passwords first.
 - Only register code you trust. `claude -p` runs a project's own hooks and MCP servers without asking.
 - Only Claude Code can ask for permission during a run. Codex stays inside its sandbox, and OpenCode follows its own settings.
 - Secrets are encrypted in the database. Known secrets and common kinds of keys are removed from logs, but that is best effort.
@@ -199,7 +264,7 @@ Accepted work is committed on its own `factory/…` branch. For a folder without
 
 ## Data
 
-Data lives in `.software-factory` in your home folder: `factory.db`, `backups`, `logs` and `work`. The app makes a backup every day and before an upgrade. Set `FACTORY_HOME` to move the folder and `FACTORY_PORT` to change the port.
+Data lives in `.software-factory` in your home folder: `factory.db`, `files`, `backups`, `logs` and `work`. The app makes a backup every day and before an upgrade. A backup does not hold the files you attached. Set `FACTORY_HOME` to move the folder and `FACTORY_PORT` to change the port.
 
 ## Changing the app
 
@@ -212,6 +277,8 @@ npm test
 - `server/src/adapters`: one file for each kind of agent
 - `server/src/roles.ts`: the roles and the instructions they start with
 - `server/src/runner.ts`: the queue and the line
+- `server/src/debug.ts`: investigations
+- `server/src/graph.ts`: parts, links and layout of the system map
 - `server/src/jobs.ts`: scans, lessons, scores and replays
 - `web/src`: the screens
 - `npm run doctor`: tests the agents from a terminal

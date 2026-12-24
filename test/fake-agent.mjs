@@ -6,7 +6,7 @@ let p = '';
 for await (const c of process.stdin) p += c;
 const resumed = process.argv.includes('--resume');
 const title = p.match(/# Task\n(?:The text below[^\n]*\n\n)?([^\n]*)/)?.[1] ?? '';
-const role = p.match(/^Your role: (\w+)/)?.[1] ?? (/"needs_spec"/.test(p) ? 'Triage' : /"verdict"/.test(p) ? 'Review' : /Reply with the plan itself/.test(p) ? 'Spec' : 'Implement');
+const role = p.match(/^Your role: (\w+)/)?.[1] ?? (/"needs_spec"/.test(p) ? 'Triage' : /"verdict"/.test(p) ? 'Review' : /Reply with the plan itself/.test(p) ? 'Spec' : /"ruled_out"/.test(p) ? 'Debugger' : 'Implement');
 const say = (s) => console.log(s);
 const json = (o) => say('Here is my answer.\n```json\n' + JSON.stringify(o, null, 1) + '\n```');
 const note = (f) => (existsSync(`.factory/${f}`) ? readFileSync(`.factory/${f}`, 'utf8') : '');
@@ -14,6 +14,21 @@ const note = (f) => (existsSync(`.factory/${f}`) ? readFileSync(`.factory/${f}`,
 if (/meddle/.test(title) && role !== 'Implement') writeFileSync('meddled.txt', 'I should not do this\n');
 
 const roles = {
+  /** Follows orders in the problem, such as "culprit my app|a.txt|1", so tests can try every kind of answer. */
+  Debugger() {
+    const files = existsSync('.factory/files') ? readdirSync('.factory/files').sort() : [];
+    const logs = existsSync('.factory/logs') ? readdirSync('.factory/logs') : [];
+    say(`Folder: ${readdirSync('.').filter((f) => f !== '.factory' && f !== '.git').sort().join(', ')}`);
+    say(`Files: ${files.join(', ')}. Logs: ${logs.map((l) => readFileSync('.factory/logs/' + l, 'utf8').trim()).join(' | ')}`);
+    if (existsSync('a.txt')) { say(`a.txt says ${readFileSync('a.txt', 'utf8').trim()}`); appendFileSync('a.txt', 'logging added by the debugger\n'); }
+    if (/need to know/.test(p) && !resumed) return say('QUESTION: Which browser do you use?');
+    if (/ramble|could not be read/.test(p)) return say('I think it is the database, but I am not going to give you JSON.');
+    const marks = [...p.matchAll(/culprit ([^|\n]+)\|([^|\n]+)\|(\d+)(?:\|([^\n]*))?/g)].at(-1);
+    if (!marks) return json({ found: false, sure: 'low', title: '', cause: '', evidence: [], ruled_out: ['The network'], next: 'Send me the server log.' });
+    const [, repo, file, line, part] = marks;
+    const fixes = [...p.matchAll(/fix ([^|\n]+)\|([^|\n]+)\|(\d*)/g)].map((m) => ({ repo: m[1], title: m[2], details: 'Change it', after: m[3] ? [Number(m[3])] : [] }));
+    json({ found: true, sure: 'high', title: 'The first line is wrong', cause: 'It says **one** where two is expected.', culprit: { repo, file: file.replace('$PWD', process.cwd()), line: Number(line), part: part ?? '' }, evidence: [{ repo, file, line: Number(line), text: 'This is the value that is shown' }, { text: 'No other place writes it' }], trail: part ? ['Plain', part] : [], reproduced: 'Read the file', ruled_out: ['The cache'], fixes, next: '' });
+  },
   Triage() {
     if (/mumble/.test(title) && !/could not be read/.test(p)) return say('It is fine, just do it.');
     if (/unclear/.test(title) && !/blue/.test(p)) return json({ clear: false, question: 'Which colour?', size: 'small' });

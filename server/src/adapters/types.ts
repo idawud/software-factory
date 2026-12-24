@@ -15,6 +15,8 @@ export interface LaunchInput {
   readOnly: boolean;
   /** Running inside a container, which sets the limits instead of the agent's own prompts and sandbox. */
   contained: boolean;
+  /** Pictures that belong to this prompt, relative to the folder. The prompt names them too. */
+  images: string[];
 }
 
 export interface Launch {

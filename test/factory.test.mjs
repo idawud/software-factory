@@ -51,7 +51,7 @@ before(async () => {
   await boot();
   await api('POST', '/agents', { name: 'Fake', kind: 'custom', config: { command: process.execPath, args: [join(ROOT, 'test/fake-agent.mjs')], resumeArgs: [join(ROOT, 'test/fake-agent.mjs'), '--resume'] } });
   await api('POST', '/agents', { name: 'Other', kind: 'custom', config: { command: process.execPath, args: [join(ROOT, 'test/fake-agent.mjs')] } });
-  await api('PATCH', '/settings', { defaultAgentId: 'fake', maxParallel: 3, defaultFlow: 'quick', learnEvery: 0 });
+  await api('PATCH', '/settings', { defaultAgentId: 'fake', maxParallel: 3, defaultFlow: 'quick', learnEvery: 0, approveSpec: 'large' });
   repo = await api('POST', '/repos', { path: app, checks: ['node check.mjs'], setupCmd: '' });
   folder = await api('POST', '/repos', { path: plain, checks: [] });
 });
@@ -242,11 +242,13 @@ test('triage can ask, and an unreadable answer gets a second chance', async () =
 });
 
 test('a role that may only look has its changes undone', async () => {
+  await api('PATCH', '/settings', { approveSpec: 'always' });
   const [id] = await add('meddle tiny: write ok.txt with "1"', { flow: 'full' });
   await until(id, (x) => x.gate === 'spec');
   await api('POST', `/tasks/${id}/spec`, { text: 'Plan' });
   await until(id, (x) => x.gate === 'final');
   assert.deepEqual((await api('GET', `/tasks/${id}/diff`)).map((f) => f.path), ['ok.txt']);
+  await api('PATCH', '/settings', { approveSpec: 'large' });
 });
 
 test('design options are offered, and the one you choose reaches the coder', async () => {

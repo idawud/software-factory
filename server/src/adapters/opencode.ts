@@ -7,13 +7,14 @@ export const opencode: Adapter = {
   canResume: () => true,
   asksPermission: false,
 
-  launch({ agent, model, prompt, resume, cwd, readOnly, contained }) {
+  launch({ agent, model, prompt, resume, cwd, readOnly, contained, images }) {
     const c = agent.config;
     const args = ['run', '--format', 'json', '--dir', cwd];
     if (resume) args.push('--session', resume);
     if (model) args.push('--model', model);
     if (readOnly && !contained) args.push('--agent', 'plan');
     else if (c.autoApprove || contained) args.push('--auto');
+    args.push(...images.map((f) => `--file=${f}`));
     args.push(...(c.extraArgs ?? []));
     return { cmd: c.command || 'opencode', args, stdin: resume ? prompt : withInstructions(agent, prompt), sessionId: resume, env: { ...c.env } };
   },

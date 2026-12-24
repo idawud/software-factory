@@ -3,7 +3,7 @@ import { changed, send } from './bus.ts';
 import { all, get, run, tx } from './db.ts';
 import { redact, redactDeep } from './redact.ts';
 import { ROLES } from './roles.ts';
-import type { Agent, AgentEvent, NextRun, Repo, Role, RoleId, Run, Settings, Task, TaskStatus } from './types.ts';
+import type { Agent, AgentEvent, Debug, NextRun, Repo, Role, RoleId, Run, Settings, Task, TaskStatus } from './types.ts';
 
 export const now = () => Date.now();
 export class UserError extends Error {}
@@ -130,7 +130,9 @@ export function targetName(target: string) {
 export function versionStats(target: string) {
   const [kind, id] = split2(target);
   const vs = versions(target).reverse();
-  const done = all(`SELECT f.task_id, f.repo_id, f.agent_id, f.data, (SELECT MIN(started_at) FROM runs r WHERE r.task_id = f.task_id AND r.role = 'implement') AS t0 FROM feedback f WHERE f.kind = 'accept'`)
+  // For the debugger, a culprit that you approved is what an accepted task is for the others.
+  const [good, by] = target === 'role:debugger' ? ['culprit', 'debugger'] : ['accept', 'implement'];
+  const done = all(`SELECT f.task_id, f.repo_id, f.agent_id, f.data, (SELECT MIN(started_at) FROM runs r WHERE r.task_id = f.task_id AND r.role = ?) AS t0 FROM feedback f WHERE f.kind = ?`, by, good)
     .filter((f) => f.t0 && (kind !== 'repo' || f.repo_id === Number(id)) && (kind !== 'agent' || f.agent_id === id));
   return vs.map((v, i) => {
     const mine = done.filter((f) => (i === 0 || f.t0 >= v.createdAt) && (i === vs.length - 1 || f.t0 < vs[i + 1].createdAt));
@@ -143,7 +145,7 @@ export const audit = (who: string, action: string, detail = '') => { run('INSERT
 export const auditLog = () => all('SELECT id, who, action, detail, created_at AS createdAt FROM audit ORDER BY id DESC LIMIT 1000');
 
 // ── repos ─────────────────────────────────────────────────────────────
-const toRepo = (r: any): Repo => ({ id: r.id, name: r.name, path: r.path, isGit: !!r.is_git, baseBranch: r.base_branch, setupCmd: r.setup_cmd, checks: JSON.parse(r.checks), notes: r.notes, copyFiles: JSON.parse(r.copy_files), runIn: r.run_in });
+const toRepo = (r: any): Repo => ({ id: r.id, name: r.name, path: r.path, isGit: !!r.is_git, baseBranch: r.base_branch, setupCmd: r.setup_cmd, runCmd: r.run_cmd, checks: JSON.parse(r.checks), notes: r.notes, copyFiles: JSON.parse(r.copy_files), runIn: r.run_in });
 export const repos = () => all('SELECT * FROM repos ORDER BY name COLLATE NOCASE').map(toRepo);
 export const repo = (id: number): Repo | undefined => { const r = get('SELECT * FROM repos WHERE id = ?', id); return r && toRepo(r); };
 
@@ -156,12 +158,12 @@ export function saveRepo(r: Omit<Repo, 'id'> & { id?: number }): Repo {
   let id = r.id;
   if (id) {
     const before = repo(id)!;
-    run('UPDATE repos SET name = ?, base_branch = ?, setup_cmd = ?, checks = ?, copy_files = ?, run_in = ? WHERE id = ?', r.name.trim(), r.baseBranch ?? '', r.setupCmd ?? '', checks, copy, runIn, id);
+    run('UPDATE repos SET name = ?, base_branch = ?, setup_cmd = ?, run_cmd = ?, checks = ?, copy_files = ?, run_in = ? WHERE id = ?', r.name.trim(), r.baseBranch ?? '', r.setupCmd ?? '', r.runCmd?.trim() ?? '', checks, copy, runIn, id);
     if ((r.notes ?? '') !== before.notes) setText(`repo:${id}`, r.notes ?? '', 'you');
   } else {
     if (get('SELECT 1 FROM repos WHERE path = ?', r.path)) throw new UserError('That folder is already registered.');
-    id = run('INSERT INTO repos (name, path, is_git, base_branch, setup_cmd, checks, notes, copy_files, run_in, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      r.name.trim(), r.path, r.isGit ? 1 : 0, r.baseBranch ?? '', r.setupCmd ?? '', checks, r.notes ?? '', copy, runIn, now()).id;
+    id = run('INSERT INTO repos (name, path, is_git, base_branch, setup_cmd, run_cmd, checks, notes, copy_files, run_in, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      r.name.trim(), r.path, r.isGit ? 1 : 0, r.baseBranch ?? '', r.setupCmd ?? '', r.runCmd?.trim() ?? '', checks, r.notes ?? '', copy, runIn, now()).id;
   }
   changed();
   return repo(id!)!;
@@ -176,10 +178,10 @@ export function deleteRepo(id: number) {
 // ── tasks ─────────────────────────────────────────────────────────────
 const j = (s: string | null) => (s ? JSON.parse(s) : null);
 const toTask = (r: any): Task => ({
-  id: r.id, title: r.title, body: r.body, repoId: r.repo_id, agentId: r.agent_id, model: r.model, priority: r.priority, status: r.status,
+  id: r.id, kind: r.kind, debug: j(r.debug), title: r.title, body: r.body, repoId: r.repo_id, agentId: r.agent_id, model: r.model, priority: r.priority, status: r.status,
   workDir: r.work_dir, branch: r.branch, baseCommit: r.base_commit, mode: r.mode, next: j(r.next),
   createdAt: r.created_at, updatedAt: r.updated_at, queuedAt: r.queued_at,
-  flow: r.flow, gate: r.gate, triage: j(r.triage), design: j(r.design), spec: r.spec, review: j(r.review), split: j(r.split), fixes: r.fixes,
+  flow: r.flow, gate: r.gate, triage: j(r.triage), design: j(r.design), spec: r.spec, specOk: !!r.spec_ok, review: j(r.review), split: j(r.split), fixes: r.fixes,
   parentId: r.parent_id, source: j(r.source), multi: !!r.multi, prUrl: r.pr_url, merged: !!r.merged,
 });
 export const tasks = () => all('SELECT * FROM tasks ORDER BY id').map(toTask);
@@ -187,17 +189,17 @@ export const task = (id: number): Task | undefined => { const r = get('SELECT * 
 export const deps = (id: number) => all('SELECT depends_on AS id FROM task_deps WHERE task_id = ? ORDER BY depends_on', id).map((r) => r.id as number);
 export const needTask = (id: number) => { const t = task(id); if (!t) throw new UserError('That task does not exist any more.'); return t; };
 
-export function createTask(t: { title: string; body?: string; repoId: number; agentId?: string | null; model?: string | null; priority?: number; flow?: Task['flow']; parentId?: number | null; source?: Task['source']; multi?: boolean }): number {
+export function createTask(t: { title: string; body?: string; repoId: number; agentId?: string | null; model?: string | null; priority?: number; flow?: Task['flow']; parentId?: number | null; source?: Task['source']; multi?: boolean; debug?: Debug }): number {
   if (!repo(t.repoId)) throw new UserError('Choose a repo for the task.');
-  const id = run('INSERT INTO tasks (title, body, repo_id, agent_id, model, priority, flow, parent_id, source, multi, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  const id = run('INSERT INTO tasks (title, body, repo_id, agent_id, model, priority, flow, parent_id, source, multi, kind, debug, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     t.title.trim(), t.body?.trim() ?? '', t.repoId, t.agentId || null, t.model?.trim() || null, t.priority ?? 0,
-    ['auto', 'full', 'quick'].includes(t.flow!) ? t.flow! : settings().defaultFlow, t.parentId ?? null, t.source ? JSON.stringify(t.source) : null, t.multi ? 1 : 0, now(), now()).id;
+    ['auto', 'full', 'quick'].includes(t.flow!) ? t.flow! : settings().defaultFlow, t.parentId ?? null, t.source ? JSON.stringify(t.source) : null, t.multi ? 1 : 0, t.debug ? 'debug' : 'build', t.debug ? JSON.stringify(t.debug) : null, now(), now()).id;
   if (!t.source && !t.parentId) feedback({ taskId: id, repoId: t.repoId, kind: 'task', text: [t.title, t.body].filter(Boolean).join('\n\n') });
   return id;
 }
 
-const COLS: Record<string, string> = { title: 'title', body: 'body', agentId: 'agent_id', model: 'model', priority: 'priority', status: 'status', workDir: 'work_dir', branch: 'branch', baseCommit: 'base_commit', mode: 'mode', queuedAt: 'queued_at', next: 'next', flow: 'flow', gate: 'gate', triage: 'triage', design: 'design', spec: 'spec', review: 'review', split: 'split', fixes: 'fixes', multi: 'multi', prUrl: 'pr_url', merged: 'merged' };
-const JSON_COLS = new Set(['next', 'triage', 'design', 'review', 'split']);
+const COLS: Record<string, string> = { title: 'title', body: 'body', agentId: 'agent_id', model: 'model', priority: 'priority', status: 'status', workDir: 'work_dir', branch: 'branch', baseCommit: 'base_commit', mode: 'mode', queuedAt: 'queued_at', next: 'next', flow: 'flow', gate: 'gate', triage: 'triage', design: 'design', spec: 'spec', specOk: 'spec_ok', review: 'review', split: 'split', fixes: 'fixes', multi: 'multi', prUrl: 'pr_url', merged: 'merged', debug: 'debug' };
+const JSON_COLS = new Set(['next', 'triage', 'design', 'review', 'split', 'debug']);
 export function updateTask(id: number, patch: Partial<Task>) {
   const keys = Object.keys(patch).filter((k) => k in COLS);
   if (!keys.length) return;

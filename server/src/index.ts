@@ -4,14 +4,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { homedir } from 'node:os';
 import { dirname, extname, join, normalize, parse, sep } from 'node:path';
 import * as actions from './actions.ts';
+import * as apps from './apps.ts';
 import { presets } from './adapters/index.ts';
 import * as auto from './automations.ts';
 import { answer, bridge, readJson } from './bridge.ts';
 import { addClient, changed, send } from './bus.ts';
 import { buildImage, containerStatus } from './container.ts';
 import { BACKUPS, db, get } from './db.ts';
+import * as debug from './debug.ts';
 import { detect, doctor } from './doctor.ts';
 import { setBaseUrl } from './drive.ts';
+import * as files from './files.ts';
+import { arrange } from './graph.ts';
 import * as jobs from './jobs.ts';
 import * as maps from './maps.ts';
 import { DIST, HOME } from './paths.ts';
@@ -19,6 +23,7 @@ import * as runner from './runner.ts';
 import * as secrets from './secrets.ts';
 import * as store from './store.ts';
 import { UserError } from './store.ts';
+import { parseList } from './tasklist.ts';
 import type { RoleId } from './types.ts';
 import * as ws from './workspace.ts';
 
@@ -32,6 +37,8 @@ function summary(t: ReturnType<typeof store.tasks>[number]) {
   const checks = r ? store.checksOf(r.id) : [];
   return {
     ...t,
+    // The report has code in it, so lists get only its outcome.
+    debug: t.debug && { ...t.debug, places: [], report: t.debug.report && { ...t.debug.report, cause: '', culprit: t.debug.report.culprit && { ...t.debug.report.culprit, code: null }, evidence: [], ruledOut: [], fixes: [] } },
     // Mock-ups can be large, so lists only say that they exist.
     design: t.design && { options: t.design.options.map((o) => ({ name: o.name, html: '' })), chosen: t.design.chosen, note: t.design.note },
     deps: store.deps(t.id), children: store.children(t.id).map((c) => c.id),
@@ -47,7 +54,7 @@ function state() {
     tasks: store.tasks().map(summary), approvals: store.pendingApprovals(),
     maps: maps.maps().map((m) => ({ id: m.id, name: m.name, parts: m.graph.nodes.length, drift: !!m.drift })),
     suggestions: get(`SELECT COUNT(*) AS n FROM lessons WHERE status = 'proposed'`)!.n, busyJobs: jobs.jobs(20).filter((j) => j.status === 'running' || j.status === 'waiting'),
-    today: store.today(), cap: store.capReached(), home: HOME, platform: process.platform,
+    apps: apps.appList(), today: store.today(), cap: store.capReached(), home: HOME, platform: process.platform,
   };
 }
 
@@ -55,7 +62,7 @@ function taskDetail(id: number) {
   const t = store.needTask(id);
   const checks = store.lastOf(id, 'implement');
   return {
-    task: { ...summary(t), design: t.design },
+    task: { ...summary(t), design: t.design, debug: t.debug }, files: files.filesOf(id).map(({ stored: _s, ...f }) => f), twins: debug.twins(t).map((x) => x.id),
     // Which agent each step would use if it ran now.
     line: (['triage', 'design', 'spec', 'implement', 'review'] as const).map((r) => ({ role: r, agent: runner.agentFor(t, r).agent?.name ?? 'No agent' })),
     lastChecks: checks ? store.checksOf(checks.id) : [], scores: jobs.scoresOf(id), usedBy: maps.usersOf(t.repoId),
@@ -118,12 +125,15 @@ on('GET', '/api/tasks/:id/diff', async ([id]) => {
   return [];
 });
 on('POST', '/api/tasks', (_p, b) => {
-  const items = auto.parseList(String(b.text ?? ''));
+  // One task written out, or a list with one task per line.
+  const one = typeof b.title === 'string';
+  const items = one ? [{ title: b.title.trim(), body: String(b.body ?? '') }].filter((x) => x.title) : parseList(String(b.text ?? ''));
   if (!items.length) throw new UserError('Write at least one task.');
   if (items.length > 200) throw new UserError('Add up to 200 tasks at a time.');
   const ids: number[] = [];
   if (b.multi && store.repos().length < 2) throw new UserError('Register a second repo before you plan work across repos.');
   for (const it of items) ids.push(store.createTask({ ...it, repoId: num(b.repoId) || store.repos()[0]?.id, agentId: b.agentId, model: b.model, priority: num(b.priority ?? 0), flow: b.flow, multi: !!b.multi }));
+  files.shareFiles(ids.map((id, i) => ({ id, body: items[i].title + '\n' + items[i].body })), b.files);
   if (b.inOrder) ids.forEach((id, i) => i && store.setDeps(id, [ids[i - 1]]));
   else if (b.after?.length) ids.forEach((id) => store.setDeps(id, b.after.map(Number)));
   if (b.run) ids.forEach((id) => store.enqueue(id));
@@ -140,8 +150,11 @@ on('PATCH', '/api/tasks/:id', ([id], b) => {
   if ('title' in patch && !String(patch.title).trim()) throw new UserError('A task needs a title.');
   if ((patch.title ?? t.title) !== t.title || (patch.body ?? t.body) !== t.body)
     store.feedback({ taskId: t.id, repoId: t.repoId, kind: 'task_edit', text: [patch.title ?? t.title, patch.body ?? t.body].filter(Boolean).join('\n\n'), data: { before: { title: t.title, body: t.body } } });
+  // A plan belongs to the text it was made for.
+  if (((patch.title ?? t.title) !== t.title || (patch.body ?? t.body) !== t.body) && t.spec && !store.lastOf(t.id, 'implement') && !(t.status === 'review' && t.gate === 'spec')) Object.assign(patch, { spec: '', specOk: false });
   if (patch.agentId !== undefined && patch.agentId !== t.agentId && !('model' in b)) patch.model = null;
   store.updateTask(t.id, patch);
+  if (Array.isArray(b.files)) files.setFiles(t.id, b.files);
   if (b.deps) store.setDeps(t.id, b.deps.map(Number));
   runner.tick();
 });
@@ -149,11 +162,26 @@ on('DELETE', '/api/tasks/:id', ([id]) => actions.remove(num(id)), (p) => ['Delet
 on('POST', '/api/tasks/:id/run', ([id]) => { store.enqueue(num(id)); runner.tick(); });
 on('POST', '/api/tasks/:id/stop', ([id]) => runner.stopTask(num(id)), about('Stopped a task'));
 on('POST', '/api/tasks/:id/accept', ([id], b) => actions.accept(num(id), String(b.text ?? '')), about('Accepted work'));
-on('POST', '/api/tasks/:id/send-back', ([id], b) => actions.sendBack(num(id), { text: String(b.text ?? ''), tags: b.tags, agentId: b.agentId }), about('Sent work back'));
+on('POST', '/api/tasks/:id/send-back', ([id], b) => actions.sendBack(num(id), { text: String(b.text ?? ''), tags: b.tags, agentId: b.agentId, files: b.files }), about('Sent work back'));
 on('POST', '/api/tasks/:id/discard', ([id], b) => actions.discard(num(id), { text: String(b.text ?? ''), tags: b.tags }), about('Discarded work'));
 on('POST', '/api/tasks/:id/spec', ([id], b) => actions.approveSpec(num(id), String(b.text ?? '')), about('Approved a plan'));
 on('POST', '/api/tasks/:id/design', ([id], b) => actions.chooseDesign(num(id), num(b.choice), String(b.text ?? '')), about('Chose a design'));
 on('POST', '/api/tasks/:id/split', ([id], b) => actions.approveSplit(num(id), (b.items ?? []).map((x: any) => ({ repoId: num(x.repoId), title: String(x.title ?? ''), details: String(x.details ?? ''), after: (x.after ?? []).map(Number) }))), about('Approved a split'));
+on('POST', '/api/debug', (_p, b) => {
+  const ids = debug.startDebug(b);
+  for (const id of ids) { files.addFiles(id, b.files); store.enqueue(id); }
+  changed();
+  runner.tick();
+  return { ids };
+}, (_p, b, out) => ['Started an investigation', `${out.ids.map((i: number) => '#' + i).join(', ')} ${b.title}`]);
+on('POST', '/api/tasks/:id/culprit', ([id], b) => actions.approveCulprit(num(id), {
+  items: (b.items ?? []).map((x: any) => ({ repoId: num(x.repoId), title: String(x.title ?? ''), details: String(x.details ?? ''), after: (x.after ?? []).map(Number) })),
+  agentId: b.agentId || null, flow: ['auto', 'full', 'quick'].includes(b.flow) ? b.flow : store.settings().defaultFlow, run: !!b.run,
+}), about('Approved a culprit'));
+on('DELETE', '/api/files/:id', ([id]) => files.forget(num(id)));
+on('POST', '/api/repos/:id/start', ([id]) => apps.startApp(num(id)), ([id]) => ['Started an app', store.repo(num(id))?.name ?? id]);
+on('POST', '/api/repos/:id/stop', ([id]) => apps.stopApp(num(id)), ([id]) => ['Stopped an app', store.repo(num(id))?.name ?? id]);
+on('GET', '/api/repos/:id/output', ([id]) => ({ text: apps.appOutput(num(id)) }));
 on('POST', '/api/tasks/:id/merge', ([id]) => actions.merge(num(id)), about('Merged work'));
 on('POST', '/api/tasks/:id/pull-request', ([id]) => actions.pullRequest(num(id)), about('Opened a pull request'));
 on('POST', '/api/tasks/:id/open', ([id]) => {
@@ -171,14 +199,14 @@ on('GET', '/api/inspect', async (_p, _b, q) => {
 on('POST', '/api/repos', async (_p, b) => {
   const f = await ws.inspect(String(b.path ?? '')).catch(() => { throw new UserError('There is no folder at that path.'); });
   if (f.path.startsWith(HOME)) throw new UserError('That folder belongs to the factory itself.');
-  return store.saveRepo({ name: b.name || f.name, path: f.path, isGit: f.isGit, baseBranch: b.baseBranch ?? f.branch, setupCmd: b.setupCmd ?? f.setupCmd, checks: b.checks ?? f.checks, notes: b.notes ?? '', copyFiles: b.copyFiles ?? [], runIn: b.runIn ?? 'computer' });
+  return store.saveRepo({ name: b.name || f.name, path: f.path, isGit: f.isGit, baseBranch: b.baseBranch ?? f.branch, setupCmd: b.setupCmd ?? f.setupCmd, runCmd: b.runCmd ?? f.runCmd, checks: b.checks ?? f.checks, notes: b.notes ?? '', copyFiles: b.copyFiles ?? [], runIn: b.runIn ?? 'computer' });
 }, (_p, _b, out) => ['Registered a repo', out.path]);
 on('PATCH', '/api/repos/:id', ([id], b) => {
   const r = store.repo(num(id));
   if (!r) throw new UserError('That repo is not registered any more.');
   return store.saveRepo({ ...r, ...b, id: r.id, path: r.path, isGit: r.isGit });
 }, (_p, _b, out) => ['Changed a repo', out.name]);
-on('DELETE', '/api/repos/:id', ([id]) => store.deleteRepo(num(id)), 'Removed a repo');
+on('DELETE', '/api/repos/:id', ([id]) => { store.deleteRepo(num(id)); apps.stopApp(num(id)); }, 'Removed a repo');
 
 on('POST', '/api/agents', (_p, b) => store.saveAgent({ ...b, id: undefined }), (_p, _b, out) => ['Added an agent', out.name]);
 on('PATCH', '/api/agents/:id', ([id], b) => store.saveAgent({ ...store.agent(id), ...b, id }), (_p, _b, out) => ['Changed an agent', out.name]);
@@ -208,7 +236,7 @@ on('POST', '/api/versions/restore', (_p, b) => {
 on('GET', '/api/maps/:id', ([id]) => { const m = maps.map(num(id)); return { ...m, skill: maps.skill(m), folder: maps.skillFolder(m) }; });
 on('POST', '/api/maps', (_p, b) => ({ id: maps.saveMap(null, b) }), (_p, b) => ['Added a map', b.name]);
 on('PATCH', '/api/maps/:id', ([id], b) => ({ id: maps.saveMap(num(id), { name: b.name, about: b.about, graph: b.graph, rules: b.rules, ...('drift' in b ? { drift: b.drift } : {}) }) }));
-on('POST', '/api/maps/:id/arrange', ([id]) => { const m = maps.map(num(id)); maps.arrange(m.graph); maps.saveMap(m.id, { graph: m.graph }); });
+on('POST', '/api/maps/:id/arrange', ([id]) => { const m = maps.map(num(id)); arrange(m.graph); maps.saveMap(m.id, { graph: m.graph }); });
 on('DELETE', '/api/maps/:id', ([id]) => maps.deleteMap(num(id)), 'Deleted a map');
 on('POST', '/api/maps/:id/scan', ([id], b) => ({ job: jobs.scan(num(id), (b.repoIds ?? []).map(Number)) }));
 on('POST', '/api/maps/:id/install', ([id]) => ({ files: maps.installSkill(num(id)) }));
@@ -274,6 +302,16 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     res.writeHead(200, { 'content-type': 'application/x-ndjson', 'content-disposition': 'attachment; filename="factory-feedback.jsonl"' });
     return res.end(store.feedbackLog(1_000_000).reverse().map((f) => JSON.stringify(f)).join('\n') + '\n');
   }
+  const file = url.pathname.match(/^\/api\/files\/(\d+)$/);
+  if (file && req.method === 'GET') {
+    if (req.headers['sec-fetch-site'] === 'cross-site') { res.writeHead(403); return res.end('Blocked'); }
+    return files.serve(Number(file[1]), res);
+  }
+  if (url.pathname === '/api/files' && req.method === 'POST') {
+    const out = await files.receive(req, url.searchParams.get('name') ?? '').then((f) => [200, f] as const, (e) => { if (!(e instanceof UserError)) console.error(e); return [e instanceof UserError ? 400 : 500, { error: (e as Error).message }] as const; });
+    res.writeHead(out[0], { 'content-type': 'application/json' });
+    return void res.end(JSON.stringify(out[1]));
+  }
   for (const [method, re, h, note] of routes) {
     const m = method === req.method && url.pathname.match(re);
     if (!m) continue;
@@ -293,14 +331,14 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   }
   if (url.pathname.startsWith('/api/')) { res.writeHead(404); return res.end(); }
 
-  let file = normalize(join(WEB, decodeURIComponent(url.pathname)));
-  if (!file.startsWith(WEB + sep) || !existsSync(file) || statSync(file).isDirectory()) file = join(WEB, 'index.html');
+  let page = normalize(join(WEB, decodeURIComponent(url.pathname)));
+  if (!page.startsWith(WEB + sep) || !existsSync(page) || statSync(page).isDirectory()) page = join(WEB, 'index.html');
   res.writeHead(200, {
-    'content-type': MIME[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
+    'content-type': MIME[extname(page)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
     // Nothing on a page can load from or send to anywhere else. Mock-ups made by agents inherit this too.
     'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   });
-  createReadStream(file).pipe(res);
+  createReadStream(page).pipe(res);
 }
 
 const server = createServer((req, res) => {
@@ -328,8 +366,9 @@ server.listen(PORT, '127.0.0.1', () => {
   openBrowser();
   runner.tick();
   auto.startAutomations();
-  const daily = () => { try { if (store.settings().autoBackup && !backups().some((b) => b.name.startsWith('daily-') && Date.now() - b.at < 86_400_000)) backup('daily'); } catch (e) { console.error(e); } };
+  const daily = () => { try { if (store.settings().autoBackup && !backups().some((b) => b.name.startsWith('daily-') && Date.now() - b.at < 86_400_000)) { backup('daily'); files.sweep(); } } catch (e) { console.error(e); } };
   daily();
+  files.sweep();
   // Also what lets work start again after midnight, when a daily limit was reached.
   setInterval(() => { daily(); runner.tick(); void jobs.pump(); }, 60_000).unref();
 });
@@ -339,7 +378,7 @@ async function close() {
   if (closing) process.exit(1);
   closing = true;
   console.log('\nStopping. Running tasks are kept and can be continued later.');
-  await runner.shutdown();
+  await Promise.all([runner.shutdown(), apps.stopApps()]);
   process.exit(0);
 }
 for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as const) process.on(s, close);

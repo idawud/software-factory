@@ -5,6 +5,7 @@ import { Agents } from './agents.tsx';
 import { Ctx, useAppState, useHash, useStream } from './api.ts';
 import { Inbox, needsYou } from './inbox.tsx';
 import { Automations } from './automations.tsx';
+import { DebugPage, Debugging } from './debug.tsx';
 import { Learning } from './learning.tsx';
 import { MapPage } from './map.tsx';
 import { Runs } from './other.tsx';
@@ -16,7 +17,7 @@ import { TaskPage } from './task.tsx';
 import { Tasks } from './tasks.tsx';
 import { Icon } from './ui.tsx';
 
-const NAV = [['tasks', 'Tasks'], ['inbox', 'Inbox'], ['runs', 'Runs'], ['repos', 'Repos'], ['map', 'System map'], ['roles', 'Roles'], ['agents', 'Agents'], ['learning', 'Learning'], ['automations', 'Automations'], ['settings', 'Settings']] as const;
+const NAV = [['tasks', 'Tasks'], ['inbox', 'Inbox'], ['debug', 'Debug'], ['runs', 'Runs'], ['repos', 'Repos'], ['map', 'System map'], ['roles', 'Roles'], ['agents', 'Agents'], ['learning', 'Learning'], ['automations', 'Automations'], ['settings', 'Settings']] as const;
 
 function App() {
   const { state, online, reload } = useAppState();
@@ -36,6 +37,9 @@ function App() {
   const waiting = state ? new Set([...state.approvals.map((a) => a.taskId), ...needsYou(state.tasks).map((t) => t.id)]).size + (state.suggestions ? 1 : 0) + state.maps.filter((m) => m.drift).length : 0;
   useEffect(() => { if (state) document.title = `${waiting ? `(${waiting}) ` : ''}${state.settings.factoryName}`; }, [state, waiting]);
   useEffect(() => { document.documentElement.dataset.theme = state?.settings.theme ?? 'system'; }, [state?.settings.theme]);
+  // A file dropped beside the editor must not replace the app with that file.
+  useEffect(() => { const f = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); }; addEventListener('dragover', f); addEventListener('drop', f); return () => { removeEventListener('dragover', f); removeEventListener('drop', f); }; }, []);
+  useEffect(() => { scrollTo(0, 0); }, [hash]);
   const ctx = useMemo(() => state && { state, reload, toast }, [state, reload, toast]);
 
   if (!ctx) return <p className="boot">{online ? 'Loading…' : 'The factory is not running. Start it, then reload this page.'}</p>;
@@ -47,9 +51,9 @@ function App() {
       <div className="app">
         <nav className="side" aria-label="Main">
           <div className="brand">{state!.settings.factoryName}</div>
-          {NAV.map(([k, label]) => <a key={k} href={`#/${k}`} aria-current={here === k ? 'page' : undefined}><Icon name={k} /><span>{label}</span>{k === 'inbox' && waiting > 0 && <b aria-label={`${waiting} waiting`}>{waiting}</b>}</a>)}
+          {NAV.map(([k, label]) => <a key={k} href={`#/${k}`} title={here === 'map' ? label : undefined} aria-current={here === k ? 'page' : undefined}><Icon name={k} /><span>{label}</span>{k === 'inbox' && waiting > 0 && <b aria-label={`${waiting} waiting`}>{waiting}</b>}</a>)}
         </nav>
-        <main key={hash}>{page === 'task' ? <TaskPage id={Number(arg)} /> : page === 'map' ? <MapPage id={Number(arg) || null} /> : <Screen />}</main>
+        <main key={hash}>{page === 'task' ? <TaskPage id={Number(arg)} /> : page === 'map' ? <MapPage id={Number(arg) || null} /> : page === 'debug' ? (Number(arg) ? <DebugPage id={Number(arg)} /> : <Debugging />) : <Screen />}</main>
       </div>
       {!online && <div className="toast bad" role="alert">The factory has stopped. Start it again to carry on.</div>}
       {online && msg && <div key={msg.n} className={`toast${msg.bad ? ' bad' : ''}`} role={msg.bad ? 'alert' : 'status'} onClick={() => setMsg(null)}>{msg.text}</div>}

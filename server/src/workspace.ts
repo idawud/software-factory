@@ -1,8 +1,9 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { capture } from './proc.ts';
 import { TMP, WORK } from './paths.ts';
-import type { DesignOption, Repo, Task } from './types.ts';
+import { packageManager, runCommands } from './runcmds.ts';
+import type { DesignOption, Place, Repo, Task } from './types.ts';
 
 /** The parts of a task that say where its working copy is. Replays and scans use the same functions with their own. */
 export type Space = Pick<Task, 'workDir' | 'baseCommit' | 'mode'>;
@@ -37,7 +38,7 @@ async function identity(cwd: string): Promise<string[]> {
   return (await tryGit(cwd, ['config', 'user.email'])) ? off : [...off, '-c', 'user.name=Software Factory', '-c', 'user.email=factory@localhost'];
 }
 
-export interface FolderInfo { path: string; name: string; isGit: boolean; branch: string; branches: string[]; setupCmd: string; checks: string[] }
+export interface FolderInfo { path: string; name: string; isGit: boolean; branch: string; branches: string[]; setupCmd: string; checks: string[]; runCmd: string; runCmds: string[] }
 
 /** Looks at a folder and suggests sensible settings. Everything it suggests can be edited. */
 export async function inspect(path: string): Promise<FolderInfo> {
@@ -46,7 +47,8 @@ export async function inspect(path: string): Promise<FolderInfo> {
   const isGit = (await tryGit(p, ['rev-parse', '--verify', 'HEAD'])) !== null;
   const branch = isGit ? ((await tryGit(p, ['symbolic-ref', '--short', 'HEAD'])) ?? '') : '';
   const branches = isGit ? ((await tryGit(p, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])) ?? '').split('\n').filter((b) => b && !b.startsWith('factory/')) : [];
-  return { path: p, name: basename(p) || p, isGit, branch, branches, ...suggest(p) };
+  const runCmds = runCommands(p);
+  return { path: p, name: basename(p) || p, isGit, branch, branches, ...suggest(p), runCmd: runCmds[0] ?? '', runCmds };
 }
 
 function suggest(p: string): { setupCmd: string; checks: string[] } {
@@ -55,7 +57,7 @@ function suggest(p: string): { setupCmd: string; checks: string[] } {
   try {
     if (has('package.json')) {
       const s = JSON.parse(readFileSync(join(p, 'package.json'), 'utf8')).scripts ?? {};
-      const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : has('bun.lock') || has('bun.lockb') ? 'bun' : 'npm';
+      const pm = packageManager(has);
       const setupCmd = pm === 'npm' ? (has('package-lock.json') ? 'npm ci' : 'npm install') : `${pm} install`;
       const real = (k: string) => s[k] && !/no test specified/.test(s[k]);
       return { setupCmd, checks: ['build', 'lint', 'typecheck', 'test'].filter(real).map((k) => `${pm} run ${k}`) };
@@ -85,7 +87,7 @@ const wipe = (dir: string) => { for (const p of [dir, shadow(dir), `${dir}.lent.
  * Gives a task its own copy of the code, so agents never touch the files you are working on.
  * With `replayAt`, the copy starts from an old commit and gets no branch.
  */
-export async function prepare(task: Pick<Task, 'id' | 'title'>, repo: Repo, depBranches: string[], replay?: { at: string; label: string }): Promise<Prepared> {
+export async function prepare(task: Pick<Task, 'id' | 'title'>, repo: Repo, depBranches: string[], replay?: { at: string; label: string; loose?: string[] }): Promise<Prepared> {
   const dir = join(WORK, replay ? replay.label : `${task.id}-${slug(task.title)}`);
   wipe(dir);
   const notes: string[] = [];
@@ -126,6 +128,7 @@ export async function prepare(task: Pick<Task, 'id' | 'title'>, repo: Repo, depB
       lentFiles.push((prefix + f).replaceAll('\\', '/'));
     }
     if (lentFiles.length) { writeFileSync(`${dir}.lent.json`, JSON.stringify(lentFiles)); notes.push(`Copied ${lentFiles.join(', ')}.`); }
+    copyLoose(repo.path, join(dir, prefix), replay?.loose);
     return { workDir: dir, branch, baseCommit: (await wgit(dir, ['rev-parse', 'HEAD'])).trim(), mode: boxed ? 'clone' : 'worktree', notes };
   }
 
@@ -147,18 +150,80 @@ export async function agentCwd(space: Space, repo: Repo): Promise<string> {
   return prefix ? join(space.workDir!, prefix) : space.workDir!;
 }
 
-/** Read-only copies of several repos side by side, for roles that look across them. */
-export async function gather(label: string, repos: Repo[]): Promise<{ dir: string; done: () => Promise<void> }> {
+/** The state of a folder right now, as a commit that no branch points to, and the new files that git does not know yet. */
+export async function asItIs(repo: Repo): Promise<{ at: string; loose: string[]; changed: boolean }> {
+  const head = (await git(repo.path, ['rev-parse', 'HEAD'])).trim();
+  // This makes a commit from the changed files without touching the folder, the branch or the list of stashes.
+  const at = (await tryGit(repo.path, [...(await identity(repo.path)), 'stash', 'create'])) || head;
+  const loose = (await git(repo.path, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean).slice(0, 2000);
+  return { at, loose, changed: at !== head || loose.length > 0 };
+}
+
+function copyLoose(from: string, to: string, files: string[] = []) {
+  for (const f of files) {
+    try {
+      const st = lstatSync(join(from, f));
+      if (!st.isFile() || st.size > 20_000_000) continue;
+      mkdirSync(dirname(join(to, f)), { recursive: true });
+      cpSync(join(from, f), join(to, f));
+    } catch { /* it was removed in the meantime */ }
+  }
+}
+
+export const folderOf = (r: { name: string }) => r.name.replace(/[^\w.-]+/g, '-');
+
+/** Copies of several repos side by side, for roles that look across them. With `alive`, they are complete enough to run. */
+export async function gather(label: string, repos: Repo[], alive?: { uncommitted: boolean }): Promise<{ dir: string; places: Place[]; done: () => Promise<void> }> {
   const dir = join(WORK, label);
   wipe(dir);
   mkdirSync(dir, { recursive: true });
-  const trees: { repo: Repo; at: string }[] = [];
+  const places: Place[] = [];
   for (const r of repos) {
-    const to = join(dir, r.name.replace(/[^\w.-]+/g, '-'));
-    if (r.isGit) { await git(r.path, ['worktree', 'add', '--detach', to, r.baseBranch || 'HEAD']); trees.push({ repo: r, at: to }); }
-    else cpSync(r.path, to, { recursive: true, filter: (src) => src === r.path || !NOPE.has(basename(src)), verbatimSymlinks: true });
+    let folder = folderOf(r);
+    for (let i = 2; places.some((p) => p.folder.split('/')[0].toLowerCase() === folder.toLowerCase()); i++) folder = `${folderOf(r)}-${i}`;
+    const to = join(dir, folder);
+    if (r.isGit) {
+      const now = alive?.uncommitted ? await asItIs(r) : null;
+      await git(r.path, ['worktree', 'add', '--detach', to, now?.at ?? (r.baseBranch || 'HEAD')]);
+      const prefix = (await git(r.path, ['rev-parse', '--show-prefix'])).trim();
+      const inner = join(to, prefix);
+      copyLoose(r.path, inner, now?.loose);
+      for (const f of alive ? r.copyFiles : []) {
+        if (!existsSync(join(r.path, f)) || existsSync(join(inner, f))) continue;
+        mkdirSync(dirname(join(inner, f)), { recursive: true });
+        cpSync(join(r.path, f), join(inner, f), { recursive: true });
+      }
+      places.push({ repoId: r.id, folder: (folder + '/' + prefix).replace(/\/+$/, ''), commit: (await git(to, ['rev-parse', 'HEAD'])).trim() });
+    } else {
+      cpSync(r.path, to, { recursive: true, filter: (src) => src === r.path || !NOPE.has(basename(src)), verbatimSymlinks: true });
+      places.push({ repoId: r.id, folder, commit: null });
+    }
   }
-  return { dir, done: async () => { for (const t of trees) await tryGit(t.repo.path, ['worktree', 'remove', '--force', t.at]); wipe(dir); } };
+  return { dir, places, done: () => ungather(dir, repos) };
+}
+
+/** Git is only ever run from your own repos here, because an agent may have changed the copies. */
+export async function ungather(dir: string, repos: Repo[]) {
+  try { wipe(dir); } catch { /* a program may still have a file open on Windows */ }
+  for (const r of repos) if (r.isGit && existsSync(r.path)) await tryGit(r.path, ['worktree', 'prune']);
+}
+
+/** A few lines around a place in the code, as they were before any agent touched the copy. Null when there is no such file. */
+export async function linesAt(repo: Repo, commit: string | null, file: string, line: number | null, around = 4): Promise<{ from: number; lines: string[] } | null> {
+  let text: string | null = null;
+  if (commit) text = await git(repo.path, ['show', `${commit}:./${file}`]).catch(() => null);
+  if (text === null) {
+    try {
+      const p = realpathSync(join(repo.path, file));
+      if (!p.startsWith(realpathSync(repo.path) + sep) || !statSync(p).isFile() || statSync(p).size > 5_000_000) return null;
+      text = readFileSync(p, 'utf8');
+    } catch { return null; }
+  }
+  if (text.includes('\0')) return { from: 1, lines: [] };
+  const all = text.replace(/\r/g, '').split('\n');
+  if (line === null || line < 1 || line > all.length) return { from: 1, lines: [] };
+  const from = Math.max(1, line - around);
+  return { from, lines: all.slice(from - 1, line + around).map((l) => l.slice(0, 400)) };
 }
 
 /** Records the current state of the files, including new ones, and returns its git tree id. */
@@ -193,9 +258,22 @@ export async function restore(space: Space, tree: string): Promise<boolean> {
 
 /** A place for the factory's notes to an agent. Never part of the result. */
 export function writeNote(cwd: string, name: string, text: string) {
-  const f = join(cwd, NOTES, name);
-  mkdirSync(dirname(f), { recursive: true });
+  const f = join(noteFolder(cwd, dirname(name)), basename(name));
+  if (lstatSync(f, { throwIfNoEntry: false })?.isSymbolicLink()) rmSync(f);
   writeFileSync(f, text);
+}
+
+/** Makes a folder for notes. A link that an agent put in its place could lead outside the copy, so links are removed. */
+export function noteFolder(cwd: string, name = '.'): string {
+  let at = cwd;
+  for (const part of [NOTES, ...name.split(/[\\/]/)]) {
+    if (!part || part === '.') continue;
+    at = join(at, part);
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (st && !st.isDirectory()) rmSync(at, { force: true });
+    if (!st?.isDirectory()) mkdirSync(at);
+  }
+  return at;
 }
 
 export function readDesigns(cwd: string): DesignOption[] {
