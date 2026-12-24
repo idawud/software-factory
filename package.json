@@ -2,6 +2,7 @@
   "name": "software-factory",
   "version": "0.3.0",
   "private": true,
+  "license": "MIT",
   "description": "A local software factory: hand tasks to Claude Code, Codex, OpenCode, local models or any command-line agent, and review what comes back.",
   "type": "module",
   "engines": {
@@ -10,9 +11,10 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning dist/server.mjs",
     "doctor": "node --disable-warning=ExperimentalWarning dist/doctor.mjs",
-    "build": "npm run build:server && npm run build:web",
+    "build": "npm run build:server && npm run build:web && npm run build:notices",
     "build:server": "node scripts/build-server.mjs",
     "build:web": "vite build web",
+    "build:notices": "node scripts/notices.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.mjs"
   },

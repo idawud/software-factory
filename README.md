@@ -13,6 +13,7 @@ Everything runs on your computer. The app listens on `localhost` only.
 - [Safety](#safety)
 - [Data](#data)
 - [Changing the app](#changing-the-app)
+- [Licence](#licence)
 
 The pictures show sample data.
 
@@ -283,3 +284,9 @@ npm test
 - `web/src`: the screens
 - `npm run doctor`: tests the agents from a terminal
 - [docs/PLAN.md](docs/PLAN.md): what is built and what could come next
+
+## Licence
+
+Software Factory is under the [MIT License](LICENSE), so you may use, change and share it, as long as you keep the copyright notice.
+
+The built app contains open-source software by others. Their licences are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which `npm run build` keeps up to date.
